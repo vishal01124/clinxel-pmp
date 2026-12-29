@@ -1,0 +1,42 @@
+name: CLINXEL Supabase Setup
+on:
+  workflow_dispatch:
+    inputs:
+      seed_staging:
+        description: "Create a minimal synthetic test operator and study config (empty database only)"
+        required: true
+        default: false
+        type: boolean
+permissions:
+  contents: read
+concurrency:
+  group: clinxel-supabase-schema
+  cancel-in-progress: false
+jobs:
+  verify-and-setup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: npm run test:postgres
+      - name: Initialize and verify the approved CLINXEL PostgreSQL schema
+        env:
+          CLINXEL_DATABASE_URL: ${{ secrets.CLINXEL_DATABASE_URL }}
+          PMP_MODE: cloud-staging
+          SEED_STAGING: ${{ inputs.seed_staging }}
+        run: |
+          if [ -z "$CLINXEL_DATABASE_URL" ]; then
+            echo "Missing CLINXEL_DATABASE_URL repository secret."
+            exit 1
+          fi
+          if [ "$SEED_STAGING" = "true" ]; then
+            npm run db:seed:staging
+          else
+            npm run db:setup
+          fi
