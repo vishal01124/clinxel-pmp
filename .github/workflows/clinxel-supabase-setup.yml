@@ -25,9 +25,14 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: npm run test:postgres
+      - name: Download official Supabase database CA certificate
+        run: |
+          curl --fail --show-error --silent --location --proto '=https' --tlsv1.2 --retry 3 https://supabase-downloads.s3-ap-southeast-1.amazonaws.com/prod/ssl/prod-ca-2021.crt -o "$RUNNER_TEMP/clinxel-supabase-ca.crt"
+          openssl x509 -in "$RUNNER_TEMP/clinxel-supabase-ca.crt" -noout -checkend 0
       - name: Initialize and verify the approved CLINXEL PostgreSQL schema
         env:
           CLINXEL_DATABASE_URL: ${{ secrets.CLINXEL_DATABASE_URL }}
+          PMP_DB_CA_FILE: ${{ runner.temp }}/clinxel-supabase-ca.crt
           PMP_MODE: cloud-staging
           SEED_STAGING: ${{ inputs.seed_staging }}
         run: |
