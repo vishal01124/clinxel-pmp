@@ -21,19 +21,19 @@ declare global {
   }
 }
 
-export function attachAuthUser(req: Request, res: Response, next: NextFunction): void {
+export async function attachAuthUser(req: Request, res: Response, next: NextFunction): Promise<void> {
   const db = getDb();
   const userId = (req.headers['x-user-id'] as string) || 'USR-01';
-  const userRow = db.prepare('SELECT * FROM users WHERE id = ? AND status = ?').get(userId, 'Active') as Record<string, unknown> | undefined;
+  const userRow = (await db.prepare('SELECT * FROM users WHERE id = ? AND status = ?').get(userId, 'Active')) as Record<string, unknown> | undefined;
 
   if (!userRow) {
     res.status(401).json({ error: 'Invalid or suspended user session' });
     return;
   }
 
-  const siteRows = db
+  const siteRows = (await db
     .prepare('SELECT site_id FROM user_site_assignments WHERE user_id = ?')
-    .all(userId) as Array<{ site_id: string }>;
+    .all(userId)) as Array<{ site_id: string }>;
 
   req.authUser = {
     id: String(userRow.id),

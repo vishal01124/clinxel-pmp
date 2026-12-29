@@ -142,7 +142,7 @@ export const Layout: React.FC<LayoutProps> = ({
         <div className="p-3 border-t border-navy-800 bg-navy-900/90 text-[11px] text-slate-400">
           <div className="flex items-center gap-1.5 text-emerald-400 font-medium">
             <ShieldCheck className="w-3.5 h-3.5" />
-            <span>21 CFR Part 11 Audit Active</span>
+            <span>Audit trail (validation pending)</span>
           </div>
           <p className="mt-1 text-[10px] text-slate-500">
             CRO: Clinexel Life Sciences Pvt. Ltd.
@@ -156,7 +156,7 @@ export const Layout: React.FC<LayoutProps> = ({
         <header className="no-print h-14 bg-white border-b border-slate-200 px-6 flex items-center justify-between sticky top-0 z-20">
           <div className="flex items-center gap-3 min-w-0">
             <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-teal-50 text-teal-700 border border-teal-200">
-              PMCF / PASS Registry
+              PMCF / PASS Registry · TEST ONLY
             </span>
             <p className="text-xs text-slate-500 truncate hidden md:block">
               Biodegradable Polymer Sirolimus Eluting Coronary Stent System • 60-Month Follow-up • Target: 1,500

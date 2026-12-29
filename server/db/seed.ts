@@ -1,16 +1,16 @@
 import { getDb, logAudit } from './connection.js';
 import { generateVisitSchedule } from '../services/visitScheduler.js';
 
-export function seedDatabaseIfEmpty(): void {
+export async function seedDatabaseIfEmpty(): Promise<void> {
   const db = getDb();
-  const countRow = db.prepare('SELECT COUNT(*) as cnt FROM study_config').get() as { cnt: number };
+  const countRow = (await db.prepare('SELECT COUNT(*) as cnt FROM study_config').get()) as { cnt: number };
   if (countRow.cnt > 0) return;
 
   const now = new Date().toISOString();
   const today = now.split('T')[0];
 
   // 1. Study Configuration
-  db.prepare(`
+  (await db.prepare(`
     INSERT INTO study_config (
       id, study_id, protocol_version, protocol_date, study_title, ctri_number,
       sponsor, cro, study_design, country, planned_enrolment, calculated_sample_size,
@@ -37,7 +37,7 @@ export function seedDatabaseIfEmpty(): void {
     1,
     'Version 2.0 dated 02 April 2025 — Baseline plus 7 scheduled follow-ups (1m, 6m, 12m, 24m, 36m, 48m, 60m)',
     now
-  );
+  ));
 
   // 2. 14 Clinical Roles & Users
   const users = [
@@ -65,11 +65,11 @@ export function seedDatabaseIfEmpty(): void {
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
   for (const u of users) {
-    insertUser.run(
+    (await insertUser.run(
       u[0] as string, u[1] as string, u[2] as string, u[3] as string, u[4] as string,
       u[5] as string, u[6] as number, u[7] as string, u[8] as string, u[9] as string,
       u[10] as number, JSON.stringify(u[11]), now
-    );
+    ));
   }
 
   // 3. Sites Master
@@ -91,13 +91,13 @@ export function seedDatabaseIfEmpty(): void {
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
   for (const s of sites) {
-    insertSite.run(...s, now);
+    (await insertSite.run(...s, now));
   }
 
   // Assign site users
-  db.prepare(`INSERT INTO user_site_assignments (id, user_id, site_id, role_at_site, valid_from) VALUES (?, ?, ?, ?, ?)`).run('USA-01', 'USR-01', 'SITE-001', 'CRC', '2025-01-01');
-  db.prepare(`INSERT INTO user_site_assignments (id, user_id, site_id, role_at_site, valid_from) VALUES (?, ?, ?, ?, ?)`).run('USA-02', 'USR-02', 'SITE-001', 'PI', '2025-01-01');
-  db.prepare(`INSERT INTO user_site_assignments (id, user_id, site_id, role_at_site, valid_from) VALUES (?, ?, ?, ?, ?)`).run('USA-03', 'USR-03', 'SITE-001', 'Sub-I', '2025-01-01');
+  (await db.prepare(`INSERT INTO user_site_assignments (id, user_id, site_id, role_at_site, valid_from) VALUES (?, ?, ?, ?, ?)`).run('USA-01', 'USR-01', 'SITE-001', 'CRC', '2025-01-01'));
+  (await db.prepare(`INSERT INTO user_site_assignments (id, user_id, site_id, role_at_site, valid_from) VALUES (?, ?, ?, ?, ?)`).run('USA-02', 'USR-02', 'SITE-001', 'PI', '2025-01-01'));
+  (await db.prepare(`INSERT INTO user_site_assignments (id, user_id, site_id, role_at_site, valid_from) VALUES (?, ?, ?, ?, ?)`).run('USA-03', 'USR-03', 'SITE-001', 'Sub-I', '2025-01-01'));
 
   // 4. 8 Study Device Brands & IFU Master
   const sizesDiam = JSON.stringify([2.0, 2.25, 2.5, 2.75, 3.0, 3.5, 4.0, 4.5]);
@@ -120,7 +120,7 @@ export function seedDatabaseIfEmpty(): void {
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
   for (const b of brands) {
-    insertBrand.run(...b);
+    (await insertBrand.run(...b));
   }
 
   // 5. Participants + PII + Consent + Eligibility + Visits + eCRF + Devices + Meds
@@ -198,7 +198,7 @@ export function seedDatabaseIfEmpty(): void {
     const exitDate = p.status === 'Deceased' ? offsetDays(-45) : p.status === 'Consent Withdrawn' ? offsetDays(-20) : null;
     const exitReason = p.status === 'Deceased' ? 'Cardiac Death - Acute Stent Thrombosis' : p.status === 'Consent Withdrawn' ? 'Participant relocated and withdrew consent' : null;
 
-    insertPart.run(
+    (await insertPart.run(
       p.id, 'Clinexel-PMP-001', p.siteId, p.screeningId, p.participantId, p.hospitalId, p.initials,
       'Hospital Medical Record', p.age, p.gender, p.lang, '10:00 AM - 01:00 PM',
       p.status === 'Consent Withdrawn' ? 0 : 1,
@@ -208,16 +208,16 @@ export function seedDatabaseIfEmpty(): void {
       scrDate, isSF ? null : scrDate, p.implantDate, p.implantDate, p.implantDate,
       p.implantDate ? offsetDays(-27) : null, isSF ? null : scrDate,
       p.isProvisional, p.status, exitDate, exitReason, scrDate, now, now
-    );
+    ));
 
-    insertPii.run(
+    (await insertPii.run(
       p.id, p.fullName, p.phone, `${p.initials.replace(/\./g, '').toLowerCase()}@example.in`,
       `${p.siteId === 'SITE-001' ? 'Mumbai, Maharashtra' : 'India'}`, now
-    );
+    ));
 
     // Consent
     if (!isSF) {
-      db.prepare(`
+      (await db.prepare(`
         INSERT INTO consent_records (
           id, participant_record_id, pis_version, icf_version, ec_reference,
           consent_language, consent_datetime, person_obtaining_consent, patient_signed,
@@ -231,11 +231,11 @@ export function seedDatabaseIfEmpty(): void {
         p.status === 'Consent Withdrawn' ? exitDate : null,
         p.status === 'Consent Withdrawn' ? exitReason : null,
         now
-      );
+      ));
     }
 
     // Eligibility
-    db.prepare(`
+    (await db.prepare(`
       INSERT INTO eligibility_assessments (
         id, participant_record_id, criteria_json, preliminary_status, final_status,
         screen_failure_reason, confirmed_by, confirmed_at, provisional_flag, created_at, updated_at
@@ -264,21 +264,21 @@ export function seedDatabaseIfEmpty(): void {
       isSF ? 'Screen Failure Confirmed' : 'Confirmed Eligible',
       isSF ? 'Exclusion/Inclusion mismatch: Non-study stent implanted (Inc #3 = No)' : null,
       'Dr. Rajesh Kulkarni', now, p.isProvisional, now, now
-    );
+    ));
 
     // Visits + Baseline eCRF + Device + Lesion + Meds
     if (p.implantDate) {
-      generateVisitSchedule(p.id, p.implantDate, 'Rohan Mehta');
+      (await generateVisitSchedule(p.id, p.implantDate, 'Rohan Mehta'));
 
       // Mark V0 baseline as Completed for all enrolled
-      db.prepare(`
+      (await db.prepare(`
         UPDATE visits SET visit_status = 'Completed', actual_visit_date = ?, visit_mode = 'In-clinic',
         edc_completion_pct = 100, sdv_status = 'Verified', pi_signature_status = 'Signed'
         WHERE participant_record_id = ? AND visit_number = 'V0'
-      `).run(p.implantDate, p.id);
+      `).run(p.implantDate, p.id));
 
       // Seed V0 Demographics & Vitals eCRF
-      db.prepare(`
+      (await db.prepare(`
         INSERT INTO ecrf_forms (
           id, participant_record_id, visit_id, form_code, form_name, data_json,
           completion_pct, status, sdv_status, pi_signed_by, pi_signed_at, updated_by, updated_at
@@ -287,9 +287,9 @@ export function seedDatabaseIfEmpty(): void {
         `CRF-${p.id}-V0-DEM`, p.id, `VIS-${p.id}-V0`, 'DEMOGRAPHICS', 'Demographics',
         JSON.stringify({ age: p.age, gender: p.gender, height_cm: 168, weight_kg: 72, bmi: 25.5, smoking_status: 'Former', alcohol: 'No', physical_activity: 'Moderate' }),
         100, 'Signed', 'Verified', 'Dr. Rajesh Kulkarni', now, 'Ananya Deshmukh', now
-      );
+      ));
 
-      db.prepare(`
+      (await db.prepare(`
         INSERT INTO ecrf_forms (
           id, participant_record_id, visit_id, form_code, form_name, data_json,
           completion_pct, status, sdv_status, pi_signed_by, pi_signed_at, updated_by, updated_at
@@ -298,20 +298,20 @@ export function seedDatabaseIfEmpty(): void {
         `CRF-${p.id}-V0-VIT`, p.id, `VIS-${p.id}-V0`, 'VITALS', 'Physical Exam & Vital Signs',
         JSON.stringify({ exam_date: p.implantDate, general_exam: 'Normal', systolic_bp: 132, diastolic_bp: 82, pulse_rate: 76, temp_c: 36.7, resp_rate: 16, ecg_performed: 'Yes', ecg_result: 'Abnormal - ST-T changes' }),
         100, 'Signed', 'Verified', 'Dr. Rajesh Kulkarni', now, 'Ananya Deshmukh', now
-      );
+      ));
 
       // Lesion & Device
       if (p.brand) {
         const lesionId = `LES-${p.id}-01`;
-        db.prepare(`
+        (await db.prepare(`
           INSERT INTO lesions (
             id, participant_record_id, visit_id, lesion_code, artery_involved, target_vessel,
             stenosis_type, acc_aha_class, lesion_length_mm, reference_diameter_mm,
             diameter_stenosis_pct, calcification, pre_timi_flow, post_timi_flow, created_at
           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        `).run(lesionId, p.id, `VIS-${p.id}-V0`, 'L1', p.vessel, p.vessel, 'De novo', 'B2', 20, p.diam, 85, 'Moderate', 'TIMI 1', 'TIMI 3', now);
+        `).run(lesionId, p.id, `VIS-${p.id}-V0`, 'L1', p.vessel, p.vessel, 'De novo', 'B2', 20, p.diam, 85, 'Moderate', 'TIMI 1', 'TIMI 3', now));
 
-        db.prepare(`
+        (await db.prepare(`
           INSERT INTO implanted_devices (
             id, participant_record_id, lesion_id, brand_name, manufacturer, model_number,
             catalogue_number, batch_lot_number, serial_number, implantation_date,
@@ -321,11 +321,11 @@ export function seedDatabaseIfEmpty(): void {
           `DEV-${p.id}-01`, p.id, lesionId, p.brand, 'Purple MicroPort Cardiovascular Pvt. Ltd.',
           `PMP-${p.diam}-${p.len}`, `CAT-${p.diam}x${p.len}`, `LOT-2025-${p.id.slice(-3)}`,
           `SN-${p.id.slice(-3)}-001`, p.implantDate, p.diam, p.len, 'Sirolimus', now
-        );
+        ));
       }
 
       // DAPT Medications
-      db.prepare(`
+      (await db.prepare(`
         INSERT INTO medications (
           id, participant_record_id, visit_id, medication_name, generic_name, dose, unit,
           route, frequency, start_date, ongoing, indication, is_antiplatelet, is_aspirin,
@@ -334,8 +334,8 @@ export function seedDatabaseIfEmpty(): void {
       `).run(
         `MED-${p.id}-01`, p.id, `VIS-${p.id}-V0`, 'Ecosprin 75', 'Aspirin', '75', 'mg',
         'Oral', 'OD', p.implantDate, 1, 'Post-PCI Antiplatelet', 1, 1, 'Active DAPT', 'Dr. Rajesh Kulkarni', now
-      );
-      db.prepare(`
+      ));
+      (await db.prepare(`
         INSERT INTO medications (
           id, participant_record_id, visit_id, medication_name, generic_name, dose, unit,
           route, frequency, start_date, ongoing, indication, is_antiplatelet, is_p2y12,
@@ -344,21 +344,21 @@ export function seedDatabaseIfEmpty(): void {
       `).run(
         `MED-${p.id}-02`, p.id, `VIS-${p.id}-V0`, 'Brilinta 90', 'Ticagrelor', '90', 'mg',
         'Oral', 'BD', p.implantDate, 1, 'Post-PCI DAPT', 1, 1, 'Active DAPT', 'Dr. Rajesh Kulkarni', now
-      );
+      ));
     }
   }
 
   // Mark PAT-002 V1 as completed, V2 as overdue with 1 call attempt
-  db.prepare(`UPDATE visits SET visit_status = 'Completed', actual_visit_date = ?, visit_mode = 'Telephone', edc_completion_pct = 100 WHERE participant_record_id = 'PAT-002' AND visit_number = 'V1'`).run(offsetDays(-155));
-  db.prepare(`
+  (await db.prepare(`UPDATE visits SET visit_status = 'Completed', actual_visit_date = ?, visit_mode = 'Telephone', edc_completion_pct = 100 WHERE participant_record_id = 'PAT-002' AND visit_number = 'V1'`).run(offsetDays(-155)));
+  (await db.prepare(`
     INSERT INTO followup_calls (
       id, participant_record_id, visit_id, attempt_number, caller_name, call_date, call_time,
       contact_method, contacted_person, outcome, notes, followup_required, next_callback_datetime, created_at
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `).run('CALL-001', 'PAT-002', 'VIS-PAT-002-V2', 1, 'Rohan Mehta', offsetDays(-2), '11:15', 'Telephone', 'Patient', 'Callback requested', 'Patient asked to call back after clinic visit.', 1, `${today}T16:00:00`, now);
+  `).run('CALL-001', 'PAT-002', 'VIS-PAT-002-V2', 1, 'Rohan Mehta', offsetDays(-2), '11:15', 'Telephone', 'Patient', 'Callback requested', 'Patient asked to call back after clinic visit.', 1, `${today}T16:00:00`, now));
 
   // 6. Queries
-  db.prepare(`
+  (await db.prepare(`
     INSERT INTO queries (
       id, site_id, participant_record_id, visit_id, form_code, field_name,
       original_value, current_value, description, category, priority, status,
@@ -368,13 +368,13 @@ export function seedDatabaseIfEmpty(): void {
     'QRY-0001', 'SITE-001', 'PAT-001', 'VIS-PAT-001-V0', 'VITALS', 'systolic_bp',
     '132', '132', 'Please confirm baseline systolic BP against ICU discharge sheet.',
     'Source mismatch', 'Medium', 'Open', 'Priya Nair (CRA)', offsetDays(-3), 'Ananya Deshmukh', offsetDays(4)
-  );
-  db.prepare(`
+  ));
+  (await db.prepare(`
     INSERT INTO query_messages (id, query_id, sender_name, sender_role, message, created_at)
     VALUES (?, ?, ?, ?, ?, ?)
-  `).run('QM-001', 'QRY-0001', 'Priya Nair', 'Clinical Research Associate / Monitor', 'Source discharge summary shows 130/80 mmHg; eCRF has 132/82 mmHg. Please verify.', offsetDays(-3));
+  `).run('QM-001', 'QRY-0001', 'Priya Nair', 'Clinical Research Associate / Monitor', 'Source discharge summary shows 130/80 mmHg; eCRF has 132/82 mmHg. Please verify.', offsetDays(-3)));
 
-  db.prepare(`
+  (await db.prepare(`
     INSERT INTO queries (
       id, site_id, participant_record_id, visit_id, form_code, field_name,
       original_value, current_value, description, category, priority, status,
@@ -384,14 +384,14 @@ export function seedDatabaseIfEmpty(): void {
     'QRY-0002', 'SITE-003', 'PAT-004', 'VIS-PAT-004-V0', 'ELIGIBILITY', 'inc4_within_7d',
     'Not assessed', 'Not assessed', 'Provisional enrolment (Sec 6.5.1.1): Please document PI review of index PCI date vs baseline window.',
     'Eligibility discrepancy', 'High', 'Answered', 'Vikram Joshi (CDM)', offsetDays(-8), 'Site Coordinator', offsetDays(-1)
-  );
+  ));
 
   // 7. Adverse Events / SAE / Clinical Endpoints / Incident Report
   const awareTime = new Date(Date.now() - 10 * 3600 * 1000).toISOString(); // 10h ago -> 14h left on 24h timer!
   const deadline24h = new Date(Date.now() + 14 * 3600 * 1000).toISOString();
   const deadline14d = new Date(Date.now() + 13 * 24 * 3600 * 1000).toISOString();
 
-  db.prepare(`
+  (await db.prepare(`
     INSERT INTO adverse_events (
       id, participant_record_id, visit_id, event_term, description, onset_datetime,
       site_awareness_datetime, is_serious, seriousness_criteria, severity,
@@ -406,9 +406,9 @@ export function seedDatabaseIfEmpty(): void {
     'Possible', 'Not related', 'Expected', 'IFU-YLM-2.0',
     'Emergency PCI attempted', 'Fatal', deadline24h, deadline24h, deadline14d,
     1, 'Pending Medical Reviewer Sign-off', now
-  );
+  ));
 
-  db.prepare(`
+  (await db.prepare(`
     INSERT INTO clinical_endpoints (
       id, participant_record_id, visit_id, adverse_event_id, evaluation_period,
       endpoint_category, component_type, event_date, death_classification,
@@ -420,10 +420,10 @@ export function seedDatabaseIfEmpty(): void {
     'MACE / PoCE / TLF', 'Cardiac Death', offsetDays(-45), 'Cardiovascular',
     42.5, 'New substantial loss of myocardium + angiographic stent thrombosis', 'LMCA/LAD',
     'Adjudicated Confirmed', 'Counted once at participant-level composite MACE.', now
-  );
+  ));
 
   // Appendix 1 Incident Report
-  db.prepare(`
+  (await db.prepare(`
     INSERT INTO incident_reports (
       id, participant_record_id, adverse_event_id, report_type, version_number,
       case_number, mdmc_reference, report_date, centre_name, location,
@@ -442,10 +442,10 @@ export function seedDatabaseIfEmpty(): void {
     JSON.stringify({ facilityName: 'NIMS Hyderabad', address: 'Punjagutta, Hyderabad', contactPerson: 'Dr. Srinivas Reddy', telephone: '+91-40-23489000' }),
     JSON.stringify({ investigationAction: 'Batch history record review initiated', rootCause: 'Under investigation', capa: 'Pending manufacturer evaluation' }),
     'Under Safety Review', now
-  );
+  ));
 
   // 8. Protocol Deviation
-  db.prepare(`
+  (await db.prepare(`
     INSERT INTO protocol_deviations (
       id, site_id, participant_record_id, visit_id, detection_date, occurrence_date,
       protocol_section, category, description, impact, root_cause, immediate_action,
@@ -459,10 +459,10 @@ export function seedDatabaseIfEmpty(): void {
     'Minor - Follow-up compliance', 'Patient travelling out of station',
     'Callback scheduled for today 16:00', 'Complete telephone follow-up and document reason',
     'Send automated SMS reminder 7 days prior to window open', 'Rohan Mehta', offsetDays(2), 0, 'Open', now
-  );
+  ));
 
   // 9. Monitoring Visit & Documents
-  db.prepare(`
+  (await db.prepare(`
     INSERT INTO monitoring_visits (
       id, site_id, visit_type, monitor_name, visit_date, findings_summary, action_items, follow_up_letter_ref, status, created_at
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -471,7 +471,7 @@ export function seedDatabaseIfEmpty(): void {
     '100% SDV completed on baseline V0 for PAT-001; 1 systolic BP source mismatch query raised.',
     'CRC to verify discharge sheet BP value and respond to QRY-0001.',
     'FUL-S001-2025-01', 'Completed', now
-  );
+  ));
 
   const docs = [
     ['DOC-001', 'Study', null, null, null, 'Protocol', 'Clinexel-PMP-001 PMCF Plan', '2.0', 'Clinexel-PMP-001_v2.0_02Apr2025.pdf', null, 'Verified', 0, 'Siddharth Verma', now],
@@ -486,7 +486,7 @@ export function seedDatabaseIfEmpty(): void {
       uploaded_by, uploaded_at
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
-  for (const d of docs) insertDoc.run(...d);
+  for (const d of docs) (await insertDoc.run(...d));
 
   // 10. Phase 0: Requirements Traceability Matrix & Protocol Discrepancy Register
   const rtmRows = [
@@ -507,7 +507,7 @@ export function seedDatabaseIfEmpty(): void {
       responsible_role, acceptance_test, implementation_status, clarification_required, approval_status
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
-  for (const r of rtmRows) insertRtm.run(...r);
+  for (const r of rtmRows) (await insertRtm.run(...r));
 
   // Protocol Discrepancies
   const discrepancies = [
@@ -520,10 +520,10 @@ export function seedDatabaseIfEmpty(): void {
       id, section_a, section_b, description, clinical_impact, proposed_operational_rule, approval_status
     ) VALUES (?, ?, ?, ?, ?, ?, ?)
   `);
-  for (const d of discrepancies) insertDisc.run(...d);
+  for (const d of discrepancies) (await insertDisc.run(...d));
 
   // Initial Audit Entry
-  logAudit({
+  (await logAudit({
     userId: 'USR-14',
     userName: 'System Initializer',
     userRole: 'System Super Admin',
@@ -532,5 +532,5 @@ export function seedDatabaseIfEmpty(): void {
     entityId: 'CFG-001',
     newValue: 'Clinexel-PMP-001 v2.0 seeded',
     reason: 'Initial system setup',
-  });
+  }));
 }

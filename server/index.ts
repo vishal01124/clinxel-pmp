@@ -1,35 +1,33 @@
-import express from 'express';
-import cors from 'cors';
-import path from 'node:path';
-import fs from 'node:fs';
+import './db/config.js';
+import { closeDatabase, databaseKind, initializeDatabase, withTransaction } from './db/connection.js';
 import { initSchema } from './db/schema.js';
 import { seedDatabaseIfEmpty } from './db/seed.js';
-import { apiRouter } from './routes/api.js';
+import { createApp } from './app.js';
 
-initSchema();
-seedDatabaseIfEmpty();
-
-const app = express();
-const PORT = Number(process.env.PORT || 3001);
-
-app.use(cors());
-app.use(express.json({ limit: '5mb' }));
-
-app.get('/api/health', (_req, res) => {
-  res.json({ status: 'ok', study: 'Clinexel-PMP-001', version: '2.0', timestamp: new Date().toISOString() });
-});
-
-app.use('/api', apiRouter);
-
-// Serve built frontend in production if dist exists
-const distDir = path.resolve(process.cwd(), 'dist');
-if (fs.existsSync(distDir)) {
-  app.use(express.static(distDir));
-  app.get('*', (_req, res) => {
-    res.sendFile(path.join(distDir, 'index.html'));
-  });
+async function main() {
+  // Existing role switching is a demonstration mechanism, not real authentication.
+  // Fail closed for public/production use until independently validated auth and
+  // study/site authorization are implemented.
+  if (!['local-demo', 'cloud-staging'].includes(process.env.PMP_MODE || '')) {
+    throw new Error('Explicit PMP_MODE=local-demo or cloud-staging is required.');
+  }
+  initializeDatabase();
+  const kind = databaseKind();
+  if ((process.env.PMP_MODE === 'cloud-staging') !== (kind === 'postgres')) {
+    throw new Error('Requested staging mode does not match database type.');
+  }
+  await initSchema();
+  if (kind === 'sqlite') await withTransaction(seedDatabaseIfEmpty);
+  const app = createApp();
+  const port = Number(process.env.PORT || 3001);
+  const server = app.listen(port, '127.0.0.1', () =>
+    console.log('CLINXEL TEST-ONLY server listening on loopback (' + kind + ').'));
+  for (const signal of ['SIGINT', 'SIGTERM'] as const) {
+    process.once(signal, () => server.close(() => { void closeDatabase().finally(() => process.exit()); }));
+  }
 }
-
-app.listen(PORT, () => {
-  console.log(`PMP-CRMS Server running on http://localhost:${PORT}`);
+main().catch(() => {
+  console.error('CLINXEL startup failed. Verify mode, schema, and credentials.');
+  process.exitCode = 1;
+  void closeDatabase();
 });

@@ -47,13 +47,13 @@ export function addDays(isoDate: string, days: number): string {
   return d.toISOString().split('T')[0];
 }
 
-export function generateVisitSchedule(
+export async function generateVisitSchedule(
   participantRecordId: string,
   implantationDate: string,
   assignedStaff: string,
   actor?: { userId: string; userName: string; userRole: string; siteId?: string },
   recalculationReason?: string
-): { created: number; updated: number; preservedCompleted: number } {
+): Promise<{ created: number; updated: number; preservedCompleted: number }> {
   const db = getDb();
   const now = new Date().toISOString();
   let created = 0;
@@ -86,11 +86,11 @@ export function generateVisitSchedule(
       : addDays(targetDate, -def.toleranceDays);
     const windowClose = addDays(targetDate, def.toleranceDays);
 
-    const existing = existingStmt.get(participantRecordId, def.visitNumber) as Record<string, unknown> | undefined;
+    const existing = (await existingStmt.get(participantRecordId, def.visitNumber)) as Record<string, unknown> | undefined;
 
     if (!existing) {
       const visitId = `VIS-${participantRecordId}-${def.visitNumber}`;
-      insertStmt.run(
+      (await insertStmt.run(
         visitId,
         participantRecordId,
         def.visitNumber,
@@ -109,15 +109,15 @@ export function generateVisitSchedule(
         1,
         now,
         now
-      );
+      ));
       created++;
     } else if (existing.visit_status === 'Completed' || existing.visit_status === 'Missed') {
       // Never silently overwrite completed or missed visits
       preservedCompleted++;
     } else if (existing.target_date !== targetDate) {
-      updateStmt.run(targetDate, windowOpen, windowClose, now, existing.id as string);
+      (await updateStmt.run(targetDate, windowOpen, windowClose, now, existing.id as string));
       if (actor) {
-        logAudit({
+        (await logAudit({
           userId: actor.userId,
           userName: actor.userName,
           userRole: actor.userRole,
@@ -132,7 +132,7 @@ export function generateVisitSchedule(
           newValue: targetDate,
           reason: recalculationReason ?? 'Index implantation date updated',
           recordVersion: Number(existing.version) + 1,
-        });
+        }));
       }
       updated++;
     }

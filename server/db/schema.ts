@@ -1,9 +1,21 @@
-import { getDb } from './connection.js';
+import { databaseKind, getDb, withTransaction } from './connection.js';
 
-export function initSchema(): void {
-  const db = getDb();
+export async function initSchema(): Promise<void> {
+  await withTransaction(async () => {
+    const db = getDb();
+    if (databaseKind() === 'postgres') {
+      await db.exec('CREATE SCHEMA IF NOT EXISTS clinxel_pmp; SET LOCAL search_path TO clinxel_pmp, pg_catalog;');
+      const expected = new Set(['study_config','users','user_site_assignments','sites','participants','participant_pii',
+        'consent_records','eligibility_assessments','visits','ecrf_forms','lesions','device_brands_ifu','implanted_devices',
+        'medications','followup_calls','queries','query_messages','adverse_events','clinical_endpoints','incident_reports',
+        'protocol_deviations','monitoring_visits','electronic_signatures','documents','database_locks','audit_trail','rtm_items','protocol_discrepancies']);
+      const existingTables = await db.prepare("SELECT tablename FROM pg_catalog.pg_tables WHERE schemaname='clinxel_pmp'").all();
+      if (existingTables.some(t => !expected.has(String(t.tablename)))) {
+        throw new Error('Unexpected existing table in CLINXEL schema; refusing to modify it.');
+      }
+    }
 
-  db.exec(`
+  (await db.exec(`
     -- 1. Study Configuration (Version Controlled)
     CREATE TABLE IF NOT EXISTS study_config (
       id TEXT PRIMARY KEY,
@@ -610,5 +622,35 @@ export function initSchema(): void {
       approval_status TEXT NOT NULL DEFAULT 'Pending Study Team Approval',
       approved_by TEXT
     );
-  `);
+  `));
+    if (databaseKind() === 'postgres') {
+      // The backend connects to its private schema. No browser role is granted access.
+      await db.exec(`
+        REVOKE ALL ON SCHEMA clinxel_pmp FROM PUBLIC;
+        REVOKE ALL ON ALL TABLES IN SCHEMA clinxel_pmp FROM PUBLIC;
+        DO $$
+        DECLARE item record; role_name text;
+        BEGIN
+          FOR item IN SELECT tablename FROM pg_tables WHERE schemaname = 'clinxel_pmp'
+          LOOP
+            EXECUTE format('ALTER TABLE clinxel_pmp.%I ENABLE ROW LEVEL SECURITY', item.tablename);
+          END LOOP;
+          FOREACH role_name IN ARRAY ARRAY['anon','authenticated'] LOOP
+            IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = role_name) THEN
+              EXECUTE format('REVOKE ALL ON SCHEMA clinxel_pmp FROM %I', role_name);
+              EXECUTE format('REVOKE ALL ON ALL TABLES IN SCHEMA clinxel_pmp FROM %I', role_name);
+            END IF;
+          END LOOP;
+        END $$;
+        CREATE OR REPLACE FUNCTION clinxel_pmp.reject_audit_mutation()
+        RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog AS $$
+        BEGIN
+          RAISE EXCEPTION 'CLINXEL audit history is append-only';
+        END $$;
+        DROP TRIGGER IF EXISTS forbid_audit_mutation ON clinxel_pmp.audit_trail;
+        CREATE TRIGGER forbid_audit_mutation BEFORE UPDATE OR DELETE ON clinxel_pmp.audit_trail
+        FOR EACH ROW EXECUTE FUNCTION clinxel_pmp.reject_audit_mutation();
+      `);
+    }
+  });
 }
