@@ -40,11 +40,15 @@ jobs:
             echo "Missing CLINXEL deployment credentials. Set the two named repository secrets."
             exit 1
           fi
-          # Verify the authorized account actually owns/accesses the exact project before changing DB role.
-          curl --fail --silent --show-error --max-time 30 \
-            -H "Authorization: Bearer $SUPABASE_ACCESS_TOKEN" \
-            https://api.supabase.com/v1/projects/evtbgljzklntydjgwqtc \
-            | jq -e '.id == "evtbgljzklntydjgwqtc" or .ref == "evtbgljzklntydjgwqtc"' >/dev/null
+          # Confirm access only to the exact project resources used by deployment.
+          for resource in functions secrets; do
+            if ! curl --fail --silent --show-error --max-time 30 \
+              -H "Authorization: Bearer $SUPABASE_ACCESS_TOKEN" \
+              "https://api.supabase.com/v1/projects/evtbgljzklntydjgwqtc/$resource" -o /dev/null; then
+              echo "CLINXEL deployment token cannot read $resource in approved project."
+              exit 1
+            fi
+          done
       - name: Provision restricted CLINXEL test runtime
         env:
           CLINXEL_DATABASE_URL: ${{ secrets.CLINXEL_DATABASE_URL }}
