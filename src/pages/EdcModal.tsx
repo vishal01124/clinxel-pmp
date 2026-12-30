@@ -72,6 +72,9 @@ const FORM_DEFS: Record<string, { title: string; fields: Array<{ key: string; la
 };
 
 export const EdcModal: React.FC<EdcModalProps> = ({ visitId, onClose, onSaved,readOnly=false }) => {
+  const [definitions,setDefinitions]=useState<typeof FORM_DEFS>({});
+  const [canSign,setCanSign]=useState(false),[password,setPassword]=useState(''),[confirmSignature,setConfirmSignature]=useState(false);
+  const allDefs={...FORM_DEFS,...definitions};
   const [loading, setLoading] = useState(true);
   const [visit, setVisit] = useState<Record<string, unknown> | null>(null);
   const [forms, setForms] = useState<Array<Record<string, unknown>>>([]);
@@ -90,9 +93,9 @@ export const EdcModal: React.FC<EdcModalProps> = ({ visitId, onClose, onSaved,re
       const res = await apiFetch<{
         visit: Record<string, unknown>;
         forms: Array<Record<string, unknown>>;
-        queries: Array<Record<string, unknown>>;
+        queries: Array<Record<string, unknown>>; definitions?:typeof FORM_DEFS;canSign?:boolean;
       }>(`/api/visits/${visitId}/ecrf`);
-      setVisit(res.visit);
+      setVisit(res.visit);setDefinitions(res.definitions||{});setCanSign(!!res.canSign);
       setForms(res.forms);
       setQueries(res.queries);
       setVisitMode(String(res.visit.visit_mode || (res.visit.visit_number === 'V0' ? 'In-clinic' : 'Telephone')));
@@ -123,7 +126,7 @@ export const EdcModal: React.FC<EdcModalProps> = ({ visitId, onClose, onSaved,re
   };
 
   const handleSave = async (submitStatus: 'Draft' | 'Submitted') => {
-    if(readOnly||saving||loading||!visit||conflict)return;
+    if(readOnly||saving||loading||!visit||conflict||visit.pi_signature_status==='Signed')return;
     setSaving(true);
     setFeedback(null);
     const payload = { ...formData };
@@ -138,7 +141,7 @@ export const EdcModal: React.FC<EdcModalProps> = ({ visitId, onClose, onSaved,re
         {
           method: 'POST',
           body: JSON.stringify({
-            formName: FORM_DEFS[activeForm]?.title || activeForm,
+            formName: allDefs[activeForm]?.title || activeForm,
             data: payload,
             status: submitStatus,
             visitMode,
@@ -163,7 +166,7 @@ export const EdcModal: React.FC<EdcModalProps> = ({ visitId, onClose, onSaved,re
     } finally {setSaving(false);}
   };
 
-  const def = FORM_DEFS[activeForm];
+  const def = allDefs[activeForm];
   const existingForm = forms.find((f) => f.form_code === activeForm);
   const displayedFields=def.fields.filter(f=>!isHostedStaging||activeForm!=='FOLLOWUP_CLINICAL'|| (f.key!=='abnormal_details'||formData.assessment_result==='Abnormal')&&(f.key!=='hospitalization_event_notes'||formData.hospitalization_since_last==='Yes')&&(f.key!=='safety_event_notes'||formData.new_ae_or_mace==='Yes - Requires Safety Entry')&&(!['physical_exam_performed','ecg_performed'].includes(f.key)||visitMode==='In-clinic'));
   const bmi=Number(formData.height_cm)>0&&Number(formData.weight_kg)>0?(Number(formData.weight_kg)/(Number(formData.height_cm)/100)**2).toFixed(1):'—';
@@ -232,7 +235,7 @@ export const EdcModal: React.FC<EdcModalProps> = ({ visitId, onClose, onSaved,re
 
             {/* Form Tabs */}
             <div className="flex flex-wrap gap-2 border-b border-slate-200 pb-2">
-              {Object.entries(FORM_DEFS).filter(([code])=>!isHostedStaging||forms.some(f=>f.form_code===code)||(visit?.visit_number==='V0'?code!=='FOLLOWUP_CLINICAL':['FOLLOWUP_CLINICAL','VITALS','MEDICATION_REVIEW','LAB_RESULTS'].includes(code))).map(([code, f]) => (
+              {Object.entries(allDefs).filter(([code])=>!isHostedStaging||Object.hasOwn(definitions,code)||forms.some(f=>f.form_code===code)||(visit?.visit_number==='V0'?code!=='FOLLOWUP_CLINICAL':['FOLLOWUP_CLINICAL','VITALS','MEDICATION_REVIEW','LAB_RESULTS'].includes(code))).map(([code, f]) => (
                 <button
                   key={code}
                   disabled={saving||Boolean(conflict)} onClick={() => switchFormTab(code)}
@@ -277,6 +280,7 @@ export const EdcModal: React.FC<EdcModalProps> = ({ visitId, onClose, onSaved,re
 
             {conflict&&<div className="bg-amber-50 border border-amber-300 p-3 rounded-lg text-xs space-y-2"><strong>Revision conflict — your changes were not saved</strong><div className="grid grid-cols-2 gap-3"><div>Your entry<pre className="whitespace-pre-wrap break-words">{JSON.stringify(formData,null,2)}</pre></div><div>Latest server version<pre className="whitespace-pre-wrap break-words">{JSON.stringify(conflict.latest?.data||{},null,2)}</pre></div></div><button className="bg-navy-900 text-white rounded px-3 py-2" onClick={()=>{setConflict(null);setFeedback(null);void loadData(activeForm);}}>Reload latest version</button></div>}
             {activeForm==='DEMOGRAPHICS'&&<div className="p-3 rounded-lg bg-teal-50 font-semibold text-teal-800">Calculated BMI: {bmi} {bmi!=='—'?'kg/m²':''}</div>}
+            {canSign&&<div className="border border-teal-200 bg-teal-50 rounded-xl p-4 space-y-2"><h3 className="font-bold text-sm text-teal-900">PI visit attestation · TEST ONLY</h3><p className="text-xs text-teal-800">Review every saved form and close queries. Re-enter your own password to attest the latest complete visit. This is not a validated clinical electronic signature.</p>{visit?.pi_signature_status==='Signed'?<p className="text-sm font-semibold text-emerald-700">Visit signed; clinical data read only.</p>:<><label className="text-xs flex gap-2"><input type="checkbox" checked={confirmSignature} onChange={e=>setConfirmSignature(e.target.checked)}/> I have reviewed all submitted visit data and confirm the test attestation.</label><div className="flex gap-2"><input type="password" autoComplete="current-password" className="border rounded-lg px-3 py-2 text-sm flex-1" value={password} onChange={e=>setPassword(e.target.value)} placeholder="Confirm your account password"/><button disabled={!confirmSignature||!password||saving||visit?.visit_status!=='Completed'} className="bg-teal-700 text-white px-3 rounded-lg text-xs disabled:opacity-50" onClick={async()=>{setSaving(true);try{await apiFetch('/api/pi-sign/'+visitId,{method:'POST',body:JSON.stringify({password,confirm:true,expectedVersion:visit?.version})});setFeedback({type:'ok',msg:'Test attestation recorded.'});setConfirmSignature(false);await loadData(activeForm);onSaved();}catch(e:any){setFeedback({type:'err',msg:e.message});}finally{setPassword('');setSaving(false);}}}>Attest visit</button></div></>}</div>}
             {/* Dynamic Fields */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               {displayedFields.map((field) => {
@@ -327,13 +331,13 @@ export const EdcModal: React.FC<EdcModalProps> = ({ visitId, onClose, onSaved,re
           </div>
           {readOnly?<span className="text-xs text-slate-600">Read-only review</span>:<div className="flex items-center gap-2">
             <button
-              disabled={saving||loading||!visit||Boolean(conflict)} onClick={() => handleSave('Draft')}
+              disabled={saving||loading||!visit||Boolean(conflict)||visit.pi_signature_status==='Signed'} onClick={() => handleSave('Draft')}
               className="px-3.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-100"
             >
               Save Draft
             </button>
             <button
-              disabled={saving||loading||!visit||Boolean(conflict)} onClick={() => handleSave('Submitted')}
+              disabled={saving||loading||!visit||Boolean(conflict)||visit.pi_signature_status==='Signed'} onClick={() => handleSave('Submitted')}
               className="px-4 py-1.5 rounded-lg bg-teal-600 text-white text-xs font-semibold hover:bg-teal-700 flex items-center gap-1.5 shadow-sm"
             >
               <Save className="w-3.5 h-3.5" />

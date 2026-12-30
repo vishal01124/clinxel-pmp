@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { apiFetch, setApiUserId, isHostedStaging } from './lib/api';
 import { NavFilter, NavSection, UserAccount } from './types';
 import { ROLE_NAV } from './lib/workspace';
+import { ManagementPage } from './pages/ManagementPage';
 import { AccessDirectoryPage } from './pages/AccessDirectoryPage';
 import { WorkspaceDashboard } from './pages/WorkspaceDashboard';
 import { Layout } from './components/Layout';
@@ -69,6 +70,7 @@ export function App({onSignOut}: {onSignOut?: () => void} = {}) {
     >
       <div key={refreshKey}>
         {section === 'dashboard' && (isHostedStaging&&currentUser?<WorkspaceDashboard user={currentUser} onNavigate={handleNavigate}/>:<DashboardPage onNavigate={handleNavigate} />)}
+        {section==='management'&&isHostedStaging&&<ManagementPage role={role}/>}
         {section==='access'&&isHostedStaging&&role==='System Administrator'&&<AccessDirectoryPage/>}
         {section === 'sites' && <SitesPage canManage={canManage} />}
         {section === 'patients' && <PatientsPage initialFilter={filter} canEdit={canEdit} canReview={isHostedStaging&&role==='Principal Investigator'} />}

@@ -16,6 +16,7 @@ export interface UserAccount {
 
 export type NavSection =
   | 'dashboard'
+  | 'management'
   | 'access'
   | 'sites'
   | 'patients'

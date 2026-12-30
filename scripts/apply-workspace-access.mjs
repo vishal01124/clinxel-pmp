@@ -1,6 +1,7 @@
 import pg from 'pg';
 import { readFileSync } from 'node:fs';
 import { buildWorkspaceScopeSql, SITE_TABLES } from './workspace-scope.mjs';
+import { buildManagementSql } from './management-schema.mjs';
 const ref='evtbgljzklntydjgwqtc';
 let client, stage='configuration';
 try {
@@ -17,15 +18,18 @@ try {
   await client.query('BEGIN');
   stage='verify existing project and schema';
   const tables=await client.query("SELECT tablename FROM pg_tables WHERE schemaname='clinxel_pmp'");
-  if(tables.rowCount!==28||!SITE_TABLES.every(t=>tables.rows.some(r=>r.tablename===t))) throw Error();
+  if((tables.rows.filter(r=>r.tablename!=='management_records').length!==28||tables.rowCount>29)||!SITE_TABLES.every(t=>tables.rows.some(r=>r.tablename===t))) throw Error();
   const admin=await client.query("SELECT id FROM clinxel_pmp.users WHERE id=$1 AND status='Active' AND role='System Administrator'",[operator]);
   if(admin.rowCount!==1) throw Error();
   const runtime=await client.query("SELECT rolname FROM pg_roles WHERE rolname='clinxel_edge_runtime' AND NOT rolsuper AND NOT rolbypassrls AND NOT rolcreaterole AND NOT rolcreatedb");
   if(runtime.rowCount!==1) throw Error();
   stage='apply workspace policies';
   await client.query(buildWorkspaceScopeSql());
+  await client.query(buildManagementSql());
   const policies=await client.query("SELECT count(*)::int n FROM pg_policies WHERE schemaname='clinxel_pmp' AND policyname='clinxel_workspace_scope' AND permissive='RESTRICTIVE'");
   if(policies.rows[0].n!==SITE_TABLES.length) throw Error();
+  const verified=await client.query("SELECT clinxel_pmp.clinxel_management_version() AS version, (SELECT count(*)::int FROM clinxel_pmp.management_records WHERE id='study-control') AS control");
+  if(verified.rows[0].version!==3||verified.rows[0].control!==1) throw Error();
   await client.query('COMMIT');
   console.log('CLINXEL scoped-workspace access policies verified. Existing records retained.');
 } catch {

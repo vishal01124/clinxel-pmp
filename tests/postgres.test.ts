@@ -9,6 +9,7 @@ import { closeDatabase, currentActorId, getDb, postgresSql, useTestDatabase, val
 import { initSchema } from '../server/db/schema.js';
 import { ELIGIBILITY_CRITERIA } from '../server/services/screeningWorkflow.js';
 import { normalizeStagingForm } from '../server/services/edcWorkflow.js';
+import { buildManagementSql } from '../scripts/management-schema.mjs';
 import { buildWorkspaceScopeSql } from '../scripts/workspace-scope.mjs';
 import { seedStagingConfiguration } from '../server/db/stagingSeed.js';
 
@@ -97,6 +98,7 @@ test('isolated PostgreSQL schema, API reads, linked write workflows and rollback
     const visit2=(await db.prepare('SELECT id FROM visits WHERE participant_record_id=?').get(participant2.id))!.id;
     const operator = '11111111-1111-4111-8111-111111111111';
     const pi='66666666-6666-4666-8666-666666666666',crc='22222222-2222-4222-8222-222222222222',cra='33333333-3333-4333-8333-333333333333',sponsor='44444444-4444-4444-8444-444444444444',created='55555555-5555-4555-8555-555555555555';
+    const pm='77777777-7777-4777-8777-777777777777',dm='88888888-8888-4888-8888-888888888888',qa='99999999-9999-4999-8999-999999999999',finance='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
     process.env.SUPABASE_SERVICE_ROLE_KEY='test-only-key';
     process.env.PMP_MODE = 'edge-staging';
     process.env.CLINXEL_STAGING_OPERATOR_ID = operator;
@@ -106,8 +108,11 @@ test('isolated PostgreSQL schema, API reads, linked write workflows and rollback
       if (String(input).endsWith('/auth/v1/user')) {
         assert.equal(String(input), 'https://evtbgljzklntydjgwqtc.supabase.co/auth/v1/user');
         const token = new Headers(init?.headers).get('authorization');
-        const ids:Record<string,string>={'Bearer staging-token':operator,'Bearer crc-token':crc,'Bearer cra-token':cra,'Bearer sponsor-token':sponsor,'Bearer created-token':created,'Bearer pi-token':pi};
+        const ids:Record<string,string>={'Bearer staging-token':operator,'Bearer crc-token':crc,'Bearer cra-token':cra,'Bearer sponsor-token':sponsor,'Bearer created-token':created,'Bearer pi-token':pi,'Bearer pm-token':pm,'Bearer dm-token':dm,'Bearer qa-token':qa,'Bearer finance-token':finance};
         return Response.json({id:ids[token||'']||'other-user',email_confirmed_at:'2026-01-01'});
+      }
+      if(String(input).endsWith('/auth/v1/token?grant_type=password')){
+        const b=JSON.parse(String(init?.body));return b.password==='synthetic-pi-password'?Response.json({user:{id:pi}}):Response.json({error:'invalid'},{status:400});
       }
       if(String(input).endsWith('/auth/v1/admin/users')&&init?.method==='POST'){
         const b=JSON.parse(String(init.body));return Response.json({id:created,email:b.email,email_confirmed_at:'2026-01-01'});
@@ -118,9 +123,9 @@ test('isolated PostgreSQL schema, API reads, linked write workflows and rollback
     let edgeServer;
     try {
       await db.prepare("INSERT INTO users (id,username,full_name,email,role,organization,can_access_pii,permissions_json,created_at) VALUES (?,?,?,?,?,?,?,?,?)").run(operator,'edge-test','Edge Operator','edge-test@example.invalid','System Administrator','Test',0,'["create","edit"]','2026-01-01');
-      for(const [id,role] of [[crc,'Clinical Research Coordinator'],[cra,'Clinical Research Associate'],[sponsor,'Sponsor'],[pi,'Principal Investigator']]){
+      for(const [id,role] of [[crc,'Clinical Research Coordinator'],[cra,'Clinical Research Associate'],[sponsor,'Sponsor'],[pi,'Principal Investigator'],[pm,'CRO Project Manager'],[dm,'Data Manager'],[qa,'QA Officer'],[finance,'Finance Officer']]){
         await db.prepare('INSERT INTO users (id,username,full_name,email,role,organization,can_access_pii,permissions_json,created_at) VALUES (?,?,?,?,?,?,?,?,?)').run(id,id,role,id+'@example.invalid',role,'Test',['Clinical Research Coordinator','Principal Investigator'].includes(role)?1:0,'[]','2026-01-01');
-        if(role!=='Sponsor')await db.prepare('INSERT INTO user_site_assignments (id,user_id,site_id,role_at_site,valid_from) VALUES (?,?,?,?,?)').run(id,id,role==='Principal Investigator'?site2.id:site.id,role,'2020-01-01');
+        if(['Clinical Research Coordinator','Clinical Research Associate','Principal Investigator'].includes(role))await db.prepare('INSERT INTO user_site_assignments (id,user_id,site_id,role_at_site,valid_from) VALUES (?,?,?,?,?)').run(id,id,role==='Principal Investigator'?site2.id:site.id,role,'2020-01-01');
       }
       await pg.exec('CREATE ROLE clinxel_edge_runtime NOLOGIN NOINHERIT; GRANT USAGE ON SCHEMA clinxel_pmp TO clinxel_edge_runtime;');
       for(const {tablename} of (await pg.query("SELECT tablename FROM pg_tables WHERE schemaname='clinxel_pmp'")).rows as any[]){
@@ -128,6 +133,7 @@ test('isolated PostgreSQL schema, API reads, linked write workflows and rollback
         if(!['users','user_site_assignments','study_config','device_brands_ifu','rtm_items','documents','electronic_signatures'].includes(tablename)) await pg.exec(`GRANT INSERT,UPDATE ON clinxel_pmp.${tablename} TO clinxel_edge_runtime; CREATE POLICY clinxel_edge_insert ON clinxel_pmp.${tablename} FOR INSERT TO clinxel_edge_runtime WITH CHECK(true); CREATE POLICY clinxel_edge_update ON clinxel_pmp.${tablename} FOR UPDATE TO clinxel_edge_runtime USING(true) WITH CHECK(true);`);
       }
       await pg.exec(buildWorkspaceScopeSql());
+      await pg.exec(buildManagementSql({test:true}));
       scoped=true;
       edgeServer = createEdgeApp().listen(0,'127.0.0.1'); await once(edgeServer,'listening');
       const edgeBase = 'http://127.0.0.1:' + (edgeServer.address() as {port:number}).port + '/clinxel-api';
@@ -194,6 +200,42 @@ test('isolated PostgreSQL schema, API reads, linked write workflows and rollback
       follow.data.assessment_result='Normal';
       await edgeApi('/visits/'+v1.id+'/ecrf/FOLLOWUP_CLINICAL','created',follow);
       const savedFollow=await edgeApi('/visits/'+v1.id+'/ecrf','created');assert.equal(savedFollow.visit.visit_status,'Completed');assert.equal(JSON.parse(savedFollow.forms[0].data_json).abnormal_details,undefined);
+      // Management workflow, separation of duties and site-scope.
+      const management=await edgeApi('/management','sponsor');assert.equal(management.control,'Open');
+      const budget=await edgeApi('/management','finance',{kind:'budget',title:'Synthetic budget',payload:{reference:'TEST-BUDGET',amount:12000}},201);
+      await edgeApi('/management/'+budget.id+'/transition','finance',{action:'Submit',revision:1,reason:'Ready for review'});
+      await edgeApi('/management/'+budget.id+'/transition','finance',{action:'Approve',revision:2,reason:'Not allowed'},403);
+      await edgeApi('/management/'+budget.id+'/transition','sponsor',{action:'Approve',revision:2,reason:'Synthetic approval'});
+      assert.equal((await edgeApi('/management','sponsor')).records.find((r:any)=>r.id===budget.id).status,'Approved');
+      assert.equal((await edgeApi('/management','crc')).records.some((r:any)=>r.id===budget.id),false);
+      await edgeApi('/management','sponsor',{kind:'budget',title:'Denied',payload:{reference:'X',amount:2}},403);
+      const task=await edgeApi('/management','pm',{kind:'task',title:'Site 2 task',site_id:site2.id,due_date:'2027-01-01',payload:{description:'Synthetic task',assigneeRole:'Clinical Research Coordinator'}},201);
+      assert.equal((await edgeApi('/management','crc')).records.some((r:any)=>r.id===task.id),false);
+      assert.equal((await edgeApi('/management','created')).records.some((r:any)=>r.id===task.id),true);
+      await edgeApi('/management/'+task.id+'/transition','crc',{action:'Submit',revision:1,reason:'Cross-site'},404);
+      await edgeApi('/management/'+task.id+'/transition','created',{action:'Submit',revision:1,reason:'Done'});
+      await edgeApi('/management/'+task.id+'/transition','pm',{action:'Approve',revision:2,reason:'Creator cannot self approve'},403);
+      const template=await edgeApi('/management','dm',{kind:'crf',title:'Synthetic custom CRF',payload:{definition:{title:'Test CRF',source:'Test section',visits:['V1'],fields:[{key:'test_value',label:'Test value',type:'number',required:true}]}}},201);
+      await edgeApi('/management/'+template.id+'/transition','dm',{action:'Submit',revision:1,reason:'Review template'});
+      await edgeApi('/management/'+template.id+'/transition','qa',{action:'Approve',revision:2,reason:'QA test review'});
+      const customCode='CUSTOM_'+template.id.replaceAll('-','');
+      assert.ok((await edgeApi('/visits/'+v1.id+'/ecrf','created')).definitions[customCode]);
+      await edgeApi('/visits/'+v1.id+'/ecrf/'+customCode,'created',{...follow,expectedVisitVersion:savedFollow.visit.version,data:{test_value:-2}},400);
+      await edgeApi('/visits/'+v1.id+'/ecrf/'+customCode,'created',{...follow,expectedVisitVersion:savedFollow.visit.version,data:{test_value:2}});
+      const signData=await edgeApi('/visits/'+v1.id+'/ecrf','pi');
+      await edgeApi('/pi-sign/'+v1.id,'created',{confirm:true,password:'synthetic-pi-password',expectedVersion:signData.visit.version},403);
+      await edgeApi('/pi-sign/'+v1.id,'pi',{confirm:true,password:'wrong',expectedVersion:signData.visit.version},403);
+      await edgeApi('/pi-sign/'+v1.id,'pi',{confirm:true,password:'synthetic-pi-password',expectedVersion:signData.visit.version});
+      assert.equal((await edgeApi('/visits/'+v1.id+'/ecrf','created')).visit.pi_signature_status,'Signed');
+      await edgeApi('/followups/'+v1.id+'/miss','created',{missed_reason:'Not allowed'},423);
+      const lock=await edgeApi('/management','dm',{kind:'lock',title:'Test lock request',payload:{action:'Lock',description:'Readiness check'}},201);
+      await edgeApi('/management/'+lock.id+'/transition','dm',{action:'Submit',revision:1,reason:'Test request'});
+      await edgeApi('/management/'+lock.id+'/transition','qa',{action:'Approve',revision:2,reason:'Should not lock unfinished study'},409);
+      assert.equal((await edgeApi('/management','sponsor')).control,'Open');
+      // Simulated locked state in the isolated database: never touch live study data.
+      scoped=false;await pg.exec("UPDATE management_records SET status='Locked' WHERE id='study-control'");scoped=true;
+      await edgeApi('/visits/'+v0.id+'/ecrf/DEMOGRAPHICS','created',{...baseForm,data:{}},423);
+      scoped=false;await pg.exec("UPDATE management_records SET status='Open' WHERE id='study-control'");scoped=true;
       await edgeApi('/access/users/'+created+'/status','staging',{status:'Suspended'});
       await edgeApi('/users','created',undefined,401);
       assert.equal(await resolveEdgeUser(undefined),null);

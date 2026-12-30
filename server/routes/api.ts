@@ -3,6 +3,8 @@ import crypto from 'node:crypto';
 import { getDb, logAudit } from '../db/connection.js';
 import { route } from '../middleware/route.js';
 import { attachAuthUser, requirePermission, AUTH_UUID } from '../middleware/auth.js';
+import { managementRouter,dynamicDefinitions } from './management.js';
+import { normalizeDefinition } from '../services/protocolForms.js';
 import { screeningRouter } from './screening.js';
 import { FORM_FIELDS, normalizeStagingForm, requiredForms } from '../services/edcWorkflow.js';
 import { ELIGIBILITY_CRITERIA, allowedSite, validDate, currentDate } from '../services/screeningWorkflow.js';
@@ -14,6 +16,7 @@ import { SITE_ROLES, SINGLE_SITE_ROLES, ROLE_PERMISSIONS, workspaceRole } from '
 export const apiRouter = Router();
 apiRouter.use((req, res, next) => { void attachAuthUser(req, res, next).catch(next); });
 apiRouter.use(screeningRouter);
+apiRouter.use(managementRouter);
 
 function isSiteScopedRole(role: string): boolean {
   return ['Principal Investigator', 'Sub-Investigator', 'Clinical Research Coordinator'].includes(role);
@@ -567,6 +570,7 @@ apiRouter.post('/followups/:visitId/miss', requirePermission('edit'), route(asyn
   const { missed_reason } = req.body;
   const visit = (await db.prepare('SELECT * FROM visits WHERE id = ?').get(visitId)) as Record<string, unknown> | undefined;
   if (!visit) return res.status(404).json({ error: 'Visit not found' });
+  if(process.env.PMP_MODE==='edge-staging'&&(visit.pi_signature_status==='Signed'||visit.freeze_status==='Frozen'||visit.lock_status==='Locked'))return res.status(423).json({error:'Signed, frozen or locked visit cannot be marked missed.'});
 
   const now = new Date().toISOString();
   (await db.prepare(`
@@ -615,7 +619,7 @@ apiRouter.get('/visits/:visitId/ecrf', route(async (req: Request, res: Response)
 
   const forms = (await db.prepare('SELECT * FROM ecrf_forms WHERE visit_id = ?').all(visitId));
   const queries = (await db.prepare('SELECT * FROM queries WHERE visit_id = ? ORDER BY raised_at DESC').all(visitId));
-  res.json({ visit: req.authUser!.can_access_pii ? visit : {...visit,initials:'[RESTRICTED]'}, forms, queries });
+  res.json({ visit: req.authUser!.can_access_pii ? visit : {...visit,initials:'[RESTRICTED]'}, forms, queries, definitions: process.env.PMP_MODE==='edge-staging'?await dynamicDefinitions(String(visit.visit_number)):{}, canSign:process.env.PMP_MODE==='edge-staging'&&req.authUser!.role==='Principal Investigator' });
 }));
 
 apiRouter.post('/visits/:visitId/ecrf/:formCode', requirePermission('edit'), route(async (req: Request, res: Response) => {
@@ -639,13 +643,18 @@ apiRouter.post('/visits/:visitId/ecrf/:formCode', requirePermission('edit'), rou
   if(hosted){
     if(!participant?.participant_id)return res.status(409).json({error:'Enrollment is required before EDC entry.'});
     if(!['Draft','Submitted'].includes(status)||!['In-clinic','Telephone','Remote'].includes(visitMode)||!validDate(actualVisitDate)||actualVisitDate>currentDate())return res.status(400).json({error:'Select a valid actual visit date, mode and save status.'});
-    if(!FORM_FIELDS[formCode])return res.status(400).json({error:'Unknown staging form.'});
+    const definition=(await dynamicDefinitions(String(visit.visit_number)))[formCode];
+    if(!FORM_FIELDS[formCode]&&!definition)return res.status(400).json({error:'Unknown or unapproved staging form.'});
+    if(visit.pi_signature_status==='Signed')return res.status(423).json({error:'PI-signed visit is read only.'});
     if(!Number.isInteger(expectedVersion)||expectedVersion!==Number(existing?.version||0)||expectedVisitVersion!==Number(visit.version))
       return res.status(409).json({error:'Newer form or visit revision exists. Compare your entry to the latest saved version before retrying.',latest:existing?{version:existing.version,data:JSON.parse(String(existing.data_json))}:null,visitVersion:visit.version});
     if(existing?.status==='Signed'||existing?.freeze_status==='Frozen')return res.status(423).json({error:'Signed or frozen form is read only.'});
-    const normalized=normalizeStagingForm(formCode,data,visitMode);
+    const custom=definition?normalizeDefinition(definition,data):null;
+    if(custom?.invalid.length)return res.status(400).json({error:'Invalid fields: '+custom.invalid.join(', ')});
+    const normalized=custom?{...custom,badNumber:undefined}:normalizeStagingForm(formCode,data,visitMode);
     data=normalized.data;calculatedCompletion=normalized.completion;
     if(normalized.badNumber)return res.status(400).json({error:'Invalid numeric field: '+normalized.badNumber});
+    if(status==='Submitted'&&formCode==='PMP_SAFETY_REVIEW_V2'&&data.device_related==='Yes'&&visitMode!=='In-clinic')return res.status(400).json({error:'Protocol Table III: device-related adverse events require an in-clinic assessment. Record the actual in-clinic visit, not a telephone substitute.'});
     if(status==='Submitted'&&normalized.missing.length)return res.status(400).json({error:'Required fields missing: '+normalized.missing.join(', ')});
     if(existing?.status==='Submitted'&&JSON.stringify(JSON.parse(String(existing.data_json)))!==JSON.stringify(data)&&!String(correctionReason||'').trim())return res.status(400).json({error:'Correction reason required when changing submitted data.'});
   }
@@ -708,7 +717,7 @@ apiRouter.post('/visits/:visitId/ecrf/:formCode', requirePermission('edit'), rou
         id, participant_record_id, visit_id, form_code, form_name, data_json,
         completion_pct, status, updated_by, updated_at
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(crfId, String(participant.id), visitId, formCode, formName || formCode, JSON.stringify(data), completionPct, status || 'Submitted', req.authUser!.full_name, now));
+    `).run(crfId, String(participant.id), visitId, formCode, (hosted?(await dynamicDefinitions(String(visit.visit_number)))[formCode]?.title:undefined)||formName||formCode, JSON.stringify(data), completionPct, status || 'Submitted', req.authUser!.full_name, now));
 
     (await logAudit({
       userId: req.authUser!.id,

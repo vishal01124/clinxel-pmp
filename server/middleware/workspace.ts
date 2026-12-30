@@ -49,6 +49,9 @@ const writes: Record<WorkspaceRole,string[]> = {
   'Finance Officer': [],
 };
 export function canUseRoute(role: WorkspaceRole, method: string, path: string): boolean {
+  if(method==='GET' && /^\/management(?:\/records\/[^/]+\/file)?$/.test(path))return true;
+  if(method==='POST' && /^\/management(?:\/[^/]+\/transition)?$/.test(path))return true;
+  if(method==='POST' && /^\/pi-sign\/[^/]+$/.test(path))return role==='Principal Investigator';
   const routes = method === 'GET' ? [...common,...reads[role]] : method === 'POST' ? writes[role] : [];
   return routes.some(pattern => new RegExp('^'+pattern+'/?$').test(path));
 }
