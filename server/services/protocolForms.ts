@@ -37,3 +37,40 @@ export function normalizeDefinition(def:Definition,raw:Record<string,unknown>){
  }
  const total=def.fields.filter(f=>f.required!==false).length;return {data,missing,invalid,completion:total?Math.round(100*(total-missing.length)/total):100};
 }
+
+// Repeat groups retain the original protocol form fields and do not replace old records.
+// Additional device and medicine details are source-record transcription, not prescribing recommendations.
+export const REPEAT_GROUPS:Record<string,Record<string,Definition>>={
+ PMP_LESION_PCI_V2:{
+  additional_lesions:{...PROTOCOL_FORMS.PMP_LESION_PCI_V2,title:'Additional lesions'},
+  stents:{title:'Implanted stents',visits:base,source:'Table V / device source records',fields:[field('lesion_reference','Linked lesion reference'),field('device','Device / product name'),field('lot','Batch / lot'),field('diameter','Stent diameter','number',undefined,'mm'),field('length','Stent length','number',undefined,'mm'),{...field('udi','UDI / serial as documented'),required:false}]}
+ },
+ PMP_MEDICATION_DETAIL_V2:{
+  medication_rows:{title:'Concomitant medication records',visits:all,source:'Table III/V: medication source review',fields:[field('name','Medication as documented'),field('dose','Dose with units'),field('route','Route'),field('frequency','Frequency'),{...field('start','Start date','date'),required:false},{...field('stop','Stop date','date'),required:false},{...field('reason','Indication / change reason'),required:false}]}
+ }
+};
+export function normalizeProtocolForm(code:string,def:Definition,raw:Record<string,unknown>){
+ const result=normalizeDefinition(def,raw);
+ const groups=REPEAT_GROUPS[code]||{};
+ let total=def.fields.filter(f=>f.required!==false).length;
+ for(const [group,g] of Object.entries(groups)){
+  if(raw[group]===undefined)continue;
+  if(!Array.isArray(raw[group])||(raw[group] as unknown[]).length>25){result.invalid.push(group);continue;}
+  result.data[group]=(raw[group] as any[]).map((row,i)=>{
+   if(!row||typeof row!=='object'||Array.isArray(row)){result.invalid.push(group+'.'+i);return {};}
+   const n=normalizeDefinition(g,row);total+=g.fields.filter(f=>f.required!==false).length;
+   result.missing.push(...n.missing.map(k=>group+'.'+i+'.'+k));result.invalid.push(...n.invalid.map(k=>group+'.'+i+'.'+k));
+   return n.data;
+  });
+ }
+ result.completion=total?Math.round(100*(total-result.missing.length)/total):100;
+ return result;
+}
+export function flattenSavedFields(raw:Record<string,unknown>):Record<string,unknown>{
+ const out:Record<string,unknown>={};
+ for(const [key,val] of Object.entries(raw)){
+  if(Array.isArray(val))val.forEach((row,i)=>{if(row&&typeof row==='object'&&!Array.isArray(row))for(const [k,v] of Object.entries(row))out[key+'.'+i+'.'+k]=v;});
+  else if(val===null||typeof val!=='object')out[key]=val;
+ }
+ return out;
+}

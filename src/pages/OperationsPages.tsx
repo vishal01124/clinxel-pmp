@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { CheckCircle2, Lock, Download, ShieldCheck, AlertTriangle, FileSignature } from 'lucide-react';
+import {EdcModal} from './EdcModal';
 import { apiFetch, exportToCsv } from '../lib/api';
 
 export const DevicesPage: React.FC = () => {
@@ -64,13 +65,15 @@ export const DevicesPage: React.FC = () => {
 export const MonitoringPage: React.FC<{canVerify?:boolean;canSign?:boolean}> = ({canVerify=true,canSign=true}) => {
   const [data, setData] = useState<{ visits: any[]; pendingSdv: any[] }>({ visits: [], pendingSdv: [] });
   const [msg, setMsg] = useState('');
+  const [reviewId,setReviewId]=useState(''),[filter,setFilter]=useState(''),[statusFilter,setStatusFilter]=useState('All');
   const load = () => {
-    apiFetch<{ visits: any[]; pendingSdv: any[] }>('/api/monitoring').then(setData).catch(() => {});
+    apiFetch<{ visits: any[]; pendingSdv: any[] }>('/api/monitoring').then(setData).catch(e => setMsg(e.message));
   };
   useEffect(load, []);
 
   const updateSdv = async (visitId: string, sdv_status: string) => {
     setMsg('');
+    if(!window.confirm('Confirm source review of every saved form for this visit?'))return;
     try {
       await apiFetch(`/api/sdv/${visitId}`, { method: 'POST', body: JSON.stringify({ sdv_status }) });
       setMsg(`SDV updated to ${sdv_status}`);
@@ -100,8 +103,8 @@ export const MonitoringPage: React.FC<{canVerify?:boolean;canSign?:boolean}> = (
       {msg && <div className="p-3 bg-teal-50 border border-teal-200 text-teal-800 rounded-lg text-xs">{msg}</div>}
 
       <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-x-auto">
-        <div className="px-4 py-3 border-b font-bold text-xs text-navy-900">Completed Visits — SDV & PI Signature Queue</div>
-        <table className="w-full text-left text-xs">
+        <div className="px-4 py-3 border-b font-bold text-xs text-navy-900">Visit monitoring — EDC, SDV & PI signature queue</div>
+        <div className="p-3 flex gap-2 flex-wrap"><input className="border rounded px-3 py-2 text-sm" placeholder="Search site / participant" value={filter} onChange={e=>setFilter(e.target.value)}/><select className="border rounded px-3 py-2 text-sm" value={statusFilter} onChange={e=>setStatusFilter(e.target.value)}><option>All</option><option>In Progress</option><option>Completed</option><option>SDV pending</option><option>Verified</option></select></div><table className="w-full text-left text-xs">
           <thead className="bg-slate-50 border-b text-slate-600">
             <tr>
               <th className="px-4 py-2.5">Participant</th>
@@ -112,14 +115,14 @@ export const MonitoringPage: React.FC<{canVerify?:boolean;canSign?:boolean}> = (
             </tr>
           </thead>
           <tbody className="divide-y">
-            {data.pendingSdv.map((v) => (
+            {data.pendingSdv.filter(v=>[v.site_code,v.participant_id,v.visit_number].join(' ').toLowerCase().includes(filter.toLowerCase())&&(statusFilter==='All'||statusFilter===v.visit_status||statusFilter==='Verified'&&v.sdv_status==='Verified'||statusFilter==='SDV pending'&&v.sdv_status!=='Verified')).map((v) => (
               <tr key={v.visit_id}>
                 <td className="px-4 py-2.5 font-mono font-bold">{v.participant_id} ({v.site_code})</td>
-                <td className="px-4 py-2.5">{v.visit_number} — {v.visit_name}</td>
+                <td className="px-4 py-2.5">{v.visit_number} — {v.visit_name}<div className="mt-1 text-slate-500">{v.visit_status} · {v.edc_completion_pct??0}%</div></td>
                 <td className="px-4 py-2.5 font-semibold">{v.sdv_status}</td>
                 <td className="px-4 py-2.5 font-semibold">{v.pi_signature_status}</td>
                 <td className="px-4 py-2.5 flex gap-2">
-                  <button disabled={!canVerify} onClick={() => updateSdv(v.visit_id, 'Verified')} className="px-2.5 py-1 rounded bg-teal-600 text-white font-semibold flex items-center gap-1">
+                  <button onClick={()=>setReviewId(v.visit_id)} disabled={!canVerify} className="px-2.5 py-1 rounded border border-teal-600 text-teal-800 font-semibold">Open field review</button><button disabled={!canVerify||v.visit_status!=='Completed'} onClick={() => updateSdv(v.visit_id, 'Verified')} className="px-2.5 py-1 rounded bg-teal-600 text-white font-semibold flex items-center gap-1">
                     <CheckCircle2 className="w-3 h-3" /> Verify SDV
                   </button>
                   <button disabled={!canSign} onClick={() => signVisit(v.visit_id)} className="px-2.5 py-1 rounded bg-navy-900 text-white font-semibold flex items-center gap-1">
@@ -131,6 +134,7 @@ export const MonitoringPage: React.FC<{canVerify?:boolean;canSign?:boolean}> = (
           </tbody>
         </table>
       </div>
+      {reviewId&&<EdcModal visitId={reviewId} readOnly onClose={()=>setReviewId('')} onSaved={load}/>}
     </div>
   );
 };
@@ -272,11 +276,12 @@ export const LocksPage: React.FC = () => {
 };
 
 export const ReportsPage: React.FC<{canExport?:boolean}> = ({canExport=true}) => {
-  const [summary, setSummary] = useState<any>(null);
+  const [summary, setSummary] = useState<any>(null);const [reportError,setReportError]=useState('');
   useEffect(() => {
-    apiFetch('/api/reports/summary').then(setSummary).catch(() => {});
+    apiFetch('/api/reports/summary').then(setSummary).catch(e=>setReportError(e.message));
   }, []);
 
+  const aggregateRows=summary?[{study:'Clinexel-PMP-001',enrolled:summary.enrolledCount,mace_participants:summary.maceParticipantCount,mace_rate_percent:summary.maceRatePct,poce_participants:summary.poceParticipantCount}]:[];
   const downloadParticipants = async () => {
     const rows = await apiFetch<Record<string, unknown>[]>('/api/participants');
     exportToCsv('Clinexel-PMP-001_Participants.csv', rows);
@@ -289,11 +294,12 @@ export const ReportsPage: React.FC<{canExport?:boolean}> = ({canExport=true}) =>
           <h2 className="text-lg font-bold text-navy-900">Biostatistical Analysis & Regulatory Exports</h2>
           <p className="text-xs text-slate-500">Participant-level composite endpoint rates (preventing duplicate event counting).</p>
         </div>
-        {canExport&&<button onClick={downloadParticipants} className="px-3.5 py-2 rounded-lg bg-teal-600 text-white text-xs font-semibold flex items-center gap-1.5">
+        <div className="flex flex-wrap gap-2 no-print">{summary&&<><button onClick={()=>exportToCsv('CLINXEL_Aggregate_Report.csv',aggregateRows)} className="border rounded px-3 py-2 text-xs font-semibold">Aggregate CSV</button><button onClick={()=>window.print()} className="border rounded px-3 py-2 text-xs font-semibold">Print / Save PDF</button></>}{canExport&&<button onClick={()=>void downloadParticipants().catch(e=>setReportError(e.message))} className="px-3.5 py-2 rounded-lg bg-teal-600 text-white text-xs font-semibold flex items-center gap-1.5">
           <Download className="w-4 h-4" /> Export Registry CSV
-        </button>}
+        </button>}</div>
       </div>
 
+      {reportError&&<p role="alert" className="text-rose-700 text-sm">{reportError}</p>}
       {summary && (
         <div className="grid grid-cols-1 sm:grid-cols-4 gap-4 text-xs">
           <div className="bg-white rounded-xl border p-4 shadow-sm">

@@ -73,7 +73,8 @@ export function exportToCsv(filename: string, rows: Record<string, unknown>[]) {
     ...rows.map((r) =>
       headers
         .map((h) => {
-          const val = r[h] === null || r[h] === undefined ? '' : String(r[h]);
+          const raw = r[h] === null || r[h] === undefined ? '' : String(r[h]);
+          const val = /^[=+@-]|^[\t\r\n]/.test(raw)&&typeof r[h]!=='number'?"'"+raw:raw;
           return `"${val.replace(/"/g, '""')}"`;
         })
         .join(',')

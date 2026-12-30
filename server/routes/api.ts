@@ -5,14 +5,14 @@ import { getDb, logAudit, CLINXEL_PROJECT_REF } from '../db/connection.js';
 import { route } from '../middleware/route.js';
 import { attachAuthUser, requirePermission, AUTH_UUID } from '../middleware/auth.js';
 import { managementRouter,dynamicDefinitions } from './management.js';
-import { normalizeDefinition } from '../services/protocolForms.js';
+import { normalizeProtocolForm, REPEAT_GROUPS, flattenSavedFields } from '../services/protocolForms.js';
 import { screeningRouter } from './screening.js';
 import { FORM_FIELDS, normalizeStagingForm, requiredForms } from '../services/edcWorkflow.js';
 import { ELIGIBILITY_CRITERIA, eligibilityMode, allowedSite, validDate, currentDate } from '../services/screeningWorkflow.js';
 import { generateVisitSchedule } from '../services/visitScheduler.js';
 import { validateParticipantEditChecks, validateEcrfForm } from '../services/validationEngine.js';
 
-import { SITE_ROLES, SINGLE_SITE_ROLES, ROLE_PERMISSIONS, workspaceRole } from '../middleware/workspace.js';
+import { SITE_ROLES, SINGLE_SITE_ROLES, ROLE_PERMISSIONS, workspaceRole, isCurrentDateRange } from '../middleware/workspace.js';
 
 export const apiRouter = Router();
 apiRouter.use((req, res, next) => { void attachAuthUser(req, res, next).catch(next); });
@@ -37,14 +37,18 @@ apiRouter.get('/users', route(async (req: Request, res: Response) => {
 // Real hosted user accounts: each Auth UUID has a single private, dated workspace delegation.
 apiRouter.get('/access/users', requirePermission('manage_access'), route(async (_req, res) => {
   const db = getDb();
-  const users = (await db.prepare('SELECT id, full_name, email, role, organization, status, delegation_valid_to FROM users ORDER BY full_name').all()).filter(u=>AUTH_UUID.test(String(u.id)));
-  const assignments = await db.prepare('SELECT user_id, site_id FROM user_site_assignments').all();
-  res.json(users.map(u=>({...u,siteIds:assignments.filter(a=>a.user_id===u.id).map(a=>a.site_id)})));
+  const users = (await db.prepare('SELECT id, full_name, email, role, organization, status, delegation_valid_to,cro_id FROM users ORDER BY full_name').all()).filter(u=>AUTH_UUID.test(String(u.id)));
+  const assignments = await db.prepare('SELECT user_id, site_id, valid_from, valid_to FROM user_site_assignments').all();
+  res.json(users.map(u=>({...u,siteIds:assignments.filter(a=>a.user_id===u.id&&isCurrentDateRange(a.valid_from,a.valid_to)).map(a=>a.site_id)})));
 }));
 apiRouter.post('/access/users', requirePermission('manage_access'), route(async (req,res)=>{
   if (process.env.PMP_MODE !== 'edge-staging') return res.status(403).json({error:'Hosted test accounts only.'});
   const db=getDb(), b=req.body;
-  const role=b.role, email=String(b.email||'').trim().toLowerCase(), name=String(b.full_name||'').trim(), organization=String(b.organization||'').trim();
+  const role=b.role, email=String(b.email||'').trim().toLowerCase(), name=String(b.full_name||'').trim(), organizationInput=String(b.organization||'').trim();
+  const croId=String(b.cro_id||'').trim();
+  const cro=croId?await db.prepare('SELECT id,name FROM cro_organizations WHERE id=?').get(croId):null;
+  if(croId&&(!cro||['Sponsor','Principal Investigator','Clinical Research Coordinator','System Administrator'].includes(role)))return res.status(400).json({error:'Select a valid CRO for a CRO role.'});
+  const organization=cro?String(cro.name):organizationInput;
   const expiration=String(b.valid_to||''), today=new Date().toISOString().slice(0,10);
   const siteIds: string[]=Array.isArray(b.siteIds)?[...new Set<string>(b.siteIds.map(String))]:[];
   if (!workspaceRole(role)||role==='System Administrator'||!/^\S+@\S+\.\S+$/.test(email)||email.length>254||!name||name.length>120||!organization||organization.length>160||!/^\d{4}-\d{2}-\d{2}$/.test(expiration)||!Number.isFinite(Date.parse(expiration))||expiration<today)
@@ -73,10 +77,43 @@ apiRouter.post('/access/users', requirePermission('manage_access'), route(async 
   const id=String(auth.id);
   if(await db.prepare('SELECT id FROM users WHERE id=?').get(id)) return res.status(409).json({error:'Auth identity already has a workspace.'});
   const now=new Date().toISOString();
-  await db.prepare("INSERT INTO users (id,username,full_name,email,role,organization,mfa_enabled,status,delegation_valid_from,delegation_valid_to,can_access_pii,permissions_json,created_at) VALUES (?,?,?,?,?,?,0,'Active',?,?,?,?,?)").run(id,'workspace-'+id,name,email,role,organization,today,expiration,SINGLE_SITE_ROLES.includes(role)?1:0,JSON.stringify(ROLE_PERMISSIONS[role]),now);
+  await db.prepare("INSERT INTO users (id,username,full_name,email,role,organization,mfa_enabled,status,delegation_valid_from,delegation_valid_to,can_access_pii,permissions_json,created_at,cro_id) VALUES (?,?,?,?,?,?,0,'Active',?,?,?,?,?,?)").run(id,'workspace-'+id,name,email,role,organization,today,expiration,SINGLE_SITE_ROLES.includes(role)?1:0,JSON.stringify(ROLE_PERMISSIONS[role]),now,croId||null);
   for(const site of siteIds) await db.prepare('INSERT INTO user_site_assignments (id,user_id,site_id,role_at_site,valid_from,valid_to) VALUES (?,?,?,?,?,?)').run(crypto.randomUUID(),id,site,role,today,expiration);
   await logAudit({userId:req.authUser!.id,userName:req.authUser!.full_name,userRole:req.authUser!.role,action:'PROVISION_WORKSPACE',entityType:'user',entityId:id,newValue:role});
   res.status(201).json({id});
+}));
+apiRouter.get('/access/cros',requirePermission('manage_access'),route(async(_req,res)=>{
+ const rows=await getDb().prepare('SELECT id,code,name,created_at FROM cro_organizations ORDER BY name').all();
+ res.json(rows);
+}));
+apiRouter.post('/access/cros',requirePermission('manage_access'),route(async(req,res)=>{
+ const db=getDb(),code=String(req.body.code||'').trim().toUpperCase(),name=String(req.body.name||'').trim();
+ if(!/^[A-Z0-9_-]{2,30}$/.test(code)||!name||name.length>160)return res.status(400).json({error:'Enter a unique CRO code and organization name.'});
+ if(await db.prepare('SELECT id FROM cro_organizations WHERE code=? OR lower(name)=lower(?)').get(code,name))return res.status(409).json({error:'CRO already exists.'});
+ const id=crypto.randomUUID(),a=req.authUser!;
+ await db.prepare('INSERT INTO cro_organizations(id,code,name,created_at,created_by) VALUES (?,?,?,?,?)').run(id,code,name,new Date().toISOString(),a.id);
+ await logAudit({userId:a.id,userName:a.full_name,userRole:a.role,action:'CREATE_CRO',entityType:'cro',entityId:id,newValue:JSON.stringify({code,name})});
+ res.status(201).json({id});
+}));
+apiRouter.post('/access/users/:id/assignment',requirePermission('manage_access'),route(async(req,res)=>{
+ const db=getDb(),a=req.authUser!,id=String(req.params.id),b=req.body||{},today=currentDate(),yesterday=new Date(Date.now()-86400000).toISOString().slice(0,10);
+ const row=await db.prepare('SELECT * FROM users WHERE id=? FOR UPDATE').get(id);
+ if(!row||!AUTH_UUID.test(id)||row.role==='System Administrator'||row.role==='Sponsor')return res.status(404).json({error:'Managed site/CRO member not found.'});
+ const role=String(row.role),croId=String(b.cro_id||'').trim(),reason=String(b.reason||'').trim(),expiry=String(b.valid_to||'');
+ const siteIds:string[]=Array.isArray(b.siteIds)?[...new Set<string>(b.siteIds.map(String))]:[];
+ if(!reason||reason.length>500||!validDate(expiry)||expiry<today||siteIds.length>100||(SINGLE_SITE_ROLES.includes(role)&&siteIds.length!==1)||(SITE_ROLES.includes(role)&&!siteIds.length)||(!SITE_ROLES.includes(role)&&siteIds.length))return res.status(400).json({error:'Select valid site delegation, expiry and reason.'});
+ const cro=croId?await db.prepare('SELECT id,name FROM cro_organizations WHERE id=?').get(croId):null;
+ if(croId&&(!cro||SINGLE_SITE_ROLES.includes(role)))return res.status(400).json({error:'Invalid CRO assignment.'});
+ for(const site of siteIds)if(!await db.prepare('SELECT id FROM sites WHERE id=?').get(site))return res.status(404).json({error:'Site not found.'});
+ const previous=await db.prepare('SELECT site_id,valid_from,valid_to FROM user_site_assignments WHERE user_id=?').all(id);
+ const active=previous.filter(x=>isCurrentDateRange(x.valid_from,x.valid_to));
+ let organization=cro?String(cro.name):String(row.organization);
+ if(SINGLE_SITE_ROLES.includes(role))organization=String((await db.prepare('SELECT hospital_name FROM sites WHERE id=?').get(siteIds[0]))?.hospital_name||organization);
+ await db.prepare('UPDATE users SET cro_id=?,organization=?,delegation_valid_to=? WHERE id=?').run(croId||null,organization,expiry,id);
+ await db.prepare('UPDATE user_site_assignments SET valid_to=? WHERE user_id=? AND (valid_to IS NULL OR valid_to>=?)').run(yesterday,id,today);
+ for(const site of siteIds)await db.prepare('INSERT INTO user_site_assignments(id,user_id,site_id,role_at_site,valid_from,valid_to) VALUES (?,?,?,?,?,?)').run(crypto.randomUUID(),id,site,role,today,expiry);
+ await logAudit({userId:a.id,userName:a.full_name,userRole:a.role,action:'UPDATE_WORKSPACE_DELEGATION',entityType:'user',entityId:id,previousValue:JSON.stringify({cro_id:row.cro_id,siteIds:active.map(x=>x.site_id),expiry:row.delegation_valid_to}),newValue:JSON.stringify({cro_id:croId||null,siteIds,expiry}),reason});
+ res.json({ok:true});
 }));
 apiRouter.post('/access/users/:id/status',requirePermission('manage_access'),route(async(req,res)=>{
   const db=getDb(),id=String(req.params.id),status=req.body.status;
@@ -212,7 +249,9 @@ apiRouter.get('/dashboard', route(async (req: Request, res: Response) => {
       COUNT(*) FILTER (WHERE visit_status = 'Missed') AS "missedVisits",
       COUNT(*) FILTER (WHERE next_callback_date IS NOT NULL AND visit_status NOT IN ('Completed','Missed')) AS "pendingCallbacks",
       COUNT(*) FILTER (WHERE visit_status = 'Completed' AND pi_signature_status = 'Pending') AS "pendingPiSignatures",
-      COUNT(*) FILTER (WHERE visit_status = 'Completed' AND sdv_status = 'Not reviewed') AS "pendingSdv",
+      COUNT(*) FILTER (WHERE visit_status = 'Completed' AND sdv_status <> 'Verified') AS "pendingSdv",
+      COUNT(*) FILTER (WHERE visit_status = 'Completed' AND sdv_status = 'Verified') AS "verifiedVisits",
+      COUNT(*) FILTER (WHERE visit_status = 'Completed') AS "completedVisits",
       COUNT(*) FILTER (WHERE lock_status = 'Locked') AS "lockedRecords",
       COUNT(*) FILTER (WHERE target_date BETWEEN ? AND ? AND visit_status NOT IN ('Completed','Missed')) AS "upcoming7Days"
       FROM visits),
@@ -221,7 +260,7 @@ apiRouter.get('/dashboard', route(async (req: Request, res: Response) => {
       COUNT(*) FILTER (WHERE status IN ('Submitted','Signed')) AS "submittedEcrfs"
       FROM ecrf_forms),
     queries_kpi AS (SELECT
-      COUNT(*) FILTER (WHERE status IN ('Open','Assigned','Pending Site Response')) AS "openQueries",
+      COUNT(*) FILTER (WHERE status IN ('Open','Assigned','Pending Site Response','Reopened')) AS "openQueries",
       COUNT(*) FILTER (WHERE status = 'Answered') AS "answeredQueries",
       COUNT(*) FILTER (WHERE due_date < ? AND status NOT IN ('Closed','Cancelled')) AS "overdueQueries",
       COUNT(*) FILTER (WHERE status = 'Reopened') AS "reopenedQueries"
@@ -243,7 +282,7 @@ apiRouter.get('/dashboard', route(async (req: Request, res: Response) => {
   `).get(today, today, in30Days, today, today, today, in7Days, today)) as Record<string,unknown>;
   if(!(process.env.PMP_MODE==='edge-staging'&&SITE_ROLES.includes(req.authUser!.role)))kpis.enrolmentTarget=1500;
 
-  const {siteRecruitment,disposition,visitCompletion,queryByStatus,worklist}=await readBundle({
+  const {siteRecruitment,disposition,visitCompletion,queryByStatus,worklist,recruitmentTrend}=await readBundle({
     ...(process.env.PMP_MODE==="edge-staging"&&SINGLE_SITE_ROLES.includes(req.authUser!.role)?{worklist:{sql:"SELECT p.id,p.screening_id,p.status,s.site_code FROM participants p JOIN sites s ON s.id=p.site_id WHERE p.status IN ('Screened','Eligible') ORDER BY p.created_at DESC"}}:{}),
     siteRecruitment:{sql:`
     SELECT s.site_code, s.hospital_name, s.city, s.enrolment_target,
@@ -253,6 +292,7 @@ apiRouter.get('/dashboard', route(async (req: Request, res: Response) => {
     GROUP BY s.id
     ORDER BY s.site_code
   `},
+    recruitmentTrend:{sql:"SELECT substr(enrolment_date,1,7) AS month, count(*) AS enrolled FROM participants WHERE participant_id IS NOT NULL AND enrolment_date IS NOT NULL AND status<>'Screen Failure' GROUP BY substr(enrolment_date,1,7) ORDER BY month"},
     disposition:{sql:`
     SELECT status, COUNT(*) as count FROM participants GROUP BY status
   `},
@@ -270,7 +310,7 @@ apiRouter.get('/dashboard', route(async (req: Request, res: Response) => {
   `}
   });
 
-  res.json({ kpis, charts: { siteRecruitment, disposition, visitCompletion, queryByStatus },worklist:worklist||[] });
+  res.json({ kpis, charts: { siteRecruitment, disposition, visitCompletion, queryByStatus,recruitmentTrend },worklist:worklist||[] });
 }));
 
 // ==========================================
@@ -289,6 +329,11 @@ apiRouter.get('/sites', route(async (_req: Request, res: Response) => {
 apiRouter.post('/sites', requirePermission('create'), route(async (req: Request, res: Response) => {
   const db = getDb();
   const b = req.body;
+  if(process.env.PMP_MODE==='edge-staging'){
+    if(!['site_code','hospital_name','city','state','pi_name'].every(k=>typeof b[k]==='string'&&b[k].trim()&&b[k].length<=180)||!['Pending Approval','Active','Suspended'].includes(b.status||'Pending Approval')||!Number.isInteger(Number(b.enrolment_target||50))||Number(b.enrolment_target||50)<1||Number(b.enrolment_target||50)>100000)return res.status(400).json({error:'Enter complete site details and a valid enrollment target.'});
+    if(b.status==='Active'&&!String(b.ec_approval_number||'').trim())return res.status(400).json({error:'Active sites require an EC approval reference.'});
+    if(await db.prepare('SELECT id FROM sites WHERE site_code=?').get(b.site_code))return res.status(409).json({error:'Site code already exists.'});
+  }
   const id = 'SITE-'+crypto.randomUUID();
   const now = new Date().toISOString();
   (await db.prepare(`
@@ -300,7 +345,7 @@ apiRouter.post('/sites', requirePermission('create'), route(async (req: Request,
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(
     id, b.site_code, b.hospital_name, b.address || '', b.city, b.state, b.pi_name,
-    b.coordinators || '', b.contact_email || '', b.contact_phone || '', b.assigned_monitor || 'Priya Nair',
+    b.coordinators || '', b.contact_email || '', b.contact_phone || '', b.assigned_monitor || '',
     Number(b.enrolment_target || 50), b.ec_name || '', b.ec_approval_number || '',
     b.ec_approval_date || null, '2.0', 'ICF v2.0', b.approved_languages || 'English, Hindi',
     b.training_completed ? 1 : 0, b.status || 'Pending Approval', now
@@ -560,7 +605,7 @@ apiRouter.get('/followups', route(async (req: Request, res: Response) => {
   const db = getDb();
   const canPii = req.authUser!.can_access_pii === 1;
   const rows = (await db.prepare(`
-    SELECT v.*, p.participant_id, p.screening_id, p.initials, p.implantation_date, p.status as participant_status,
+    SELECT v.*, p.participant_id, p.screening_id, p.initials, p.site_id, p.implantation_date, p.status as participant_status,
       p.site_id, s.site_code, s.hospital_name,
       ${canPii ? 'pii.full_name, pii.primary_phone,' : "'[RESTRICTED]' as full_name, '[RESTRICTED]' as primary_phone,"}
       (SELECT COUNT(*) FROM queries q WHERE q.visit_id = v.id AND q.status NOT IN ('Closed','Cancelled')) as open_queries,
@@ -667,7 +712,7 @@ apiRouter.get('/visits/:visitId/ecrf', route(async (req: Request, res: Response)
   const db = getDb();
   const visitId = String(req.params.visitId);
   const visit = (await db.prepare(`
-    SELECT v.*, p.participant_id, p.screening_id, p.initials, p.implantation_date, p.status as participant_status, s.site_code, s.hospital_name
+    SELECT v.*, p.participant_id, p.screening_id, p.initials, p.site_id, p.implantation_date, p.status as participant_status, s.site_code, s.hospital_name
     FROM visits v JOIN participants p ON p.id = v.participant_record_id JOIN sites s ON s.id = p.site_id
     WHERE v.id = ?
   `).get(visitId));
@@ -677,7 +722,8 @@ apiRouter.get('/visits/:visitId/ecrf', route(async (req: Request, res: Response)
   const forms=allForms.filter(f=>f.visit_id===visitId);
   const baselineHistory=visit.visit_number==='V0'?null:allForms.find(f=>f.form_code==='PMP_RISK_HISTORY_V2'&&f.visit_id!==visitId)||null;
   const queries = (await db.prepare('SELECT * FROM queries WHERE visit_id = ? ORDER BY raised_at DESC').all(visitId));
-  res.json({ visit: req.authUser!.can_access_pii ? visit : {...visit,initials:'[RESTRICTED]'}, forms, queries, baselineHistory, requiredForms:requiredForms(String(visit.visit_number),String(visit.visit_mode||'In-clinic')), definitions: process.env.PMP_MODE==='edge-staging'?await dynamicDefinitions(String(visit.visit_number)):{}, canSign:process.env.PMP_MODE==='edge-staging'&&req.authUser!.role==='Principal Investigator' });
+  const previousForms=process.env.PMP_MODE==='edge-staging'?await db.prepare("SELECT DISTINCT ON (f.form_code) f.form_code,f.data_json,v.visit_number FROM ecrf_forms f JOIN visits v ON v.id=f.visit_id WHERE f.participant_record_id=? AND v.visit_number<? ORDER BY f.form_code,v.visit_number DESC").all(visit.participant_record_id,visit.visit_number):[];
+  res.json({ previousForms, repeatGroups:REPEAT_GROUPS, visit: req.authUser!.can_access_pii ? visit : {...visit,initials:'[RESTRICTED]'}, forms, queries, baselineHistory, requiredForms:requiredForms(String(visit.visit_number),String(visit.visit_mode||'In-clinic')), definitions: process.env.PMP_MODE==='edge-staging'?await dynamicDefinitions(String(visit.visit_number)):{}, canSign:process.env.PMP_MODE==='edge-staging'&&req.authUser!.role==='Principal Investigator',canVerify:process.env.PMP_MODE==='edge-staging'&&req.authUser!.role==='Clinical Research Associate',canQuery:process.env.PMP_MODE==='edge-staging'&&req.authUser!.permissions.includes('raise_query') });
 }));
 
 apiRouter.post('/visits/:visitId/ecrf/:formCode', requirePermission('edit'), route(async (req: Request, res: Response) => {
@@ -709,13 +755,20 @@ apiRouter.post('/visits/:visitId/ecrf/:formCode', requirePermission('edit'), rou
     if(!Number.isInteger(expectedVersion)||expectedVersion!==Number(existing?.version||0)||expectedVisitVersion!==Number(visit.version))
       return res.status(409).json({error:'Newer form or visit revision exists. Compare your entry to the latest saved version before retrying.',latest:existing?{version:existing.version,data:JSON.parse(String(existing.data_json))}:null,visitVersion:visit.version});
     if(existing?.status==='Signed'||existing?.freeze_status==='Frozen')return res.status(423).json({error:'Signed or frozen form is read only.'});
-    const custom=definition?normalizeDefinition(definition,data):null;
+    const custom=definition?normalizeProtocolForm(formCode,definition,data):null;
     if(custom?.invalid.length)return res.status(400).json({error:'Invalid fields: '+custom.invalid.join(', ')});
     const normalized=custom?{...custom,badNumber:undefined}:normalizeStagingForm(formCode,data,visitMode);
     data=normalized.data;calculatedCompletion=normalized.completion;
+    if(existing){
+      const prior=JSON.parse(String(existing.data_json));
+      for(const group of Object.keys(REPEAT_GROUPS[formCode]||{})){
+        if(Array.isArray(prior[group])&&(!Array.isArray(data[group])||data[group].length<prior[group].length))return res.status(409).json({error:'Saved repeat rows cannot be deleted. Correct the source record with a documented reason.'});
+      }
+    }
     if(normalized.badNumber)return res.status(400).json({error:'Invalid numeric field: '+normalized.badNumber});
     if(status==='Submitted'&&formCode==='PMP_SAFETY_REVIEW_V2'&&data.device_related==='Yes'&&visitMode!=='In-clinic')return res.status(400).json({error:'Protocol Table III: device-related adverse events require an in-clinic assessment. Record the actual in-clinic visit, not a telephone substitute.'});
     if(status==='Submitted'&&normalized.missing.length)return res.status(400).json({error:'Required fields missing: '+normalized.missing.join(', ')});
+    if(existing?.status==='Submitted'&&status==='Draft')return res.status(409).json({error:'Submitted form corrections must be submitted explicitly with a reason.'});
     if(existing?.status==='Submitted'&&JSON.stringify(JSON.parse(String(existing.data_json)))!==JSON.stringify(data)&&!String(correctionReason||'').trim())return res.status(400).json({error:'Correction reason required when changing submitted data.'});
   }
   const findings = validateEcrfForm(formCode, data, {
@@ -745,6 +798,7 @@ apiRouter.post('/visits/:visitId/ecrf/:formCode', requirePermission('edit'), rou
     (await db.prepare(`
       UPDATE ecrf_forms SET data_json = ?, completion_pct = ?, status = ?,
       sdv_status = CASE WHEN sdv_status = 'Verified' THEN 'Re-verification required' ELSE sdv_status END,
+      ${hosted?"field_sdv_json='{}',":""}
       version = ?, updated_by = ?, updated_at = ?
       WHERE id = ?
     `).run(JSON.stringify(data), completionPct, status || 'Submitted', newVersion, req.authUser!.full_name, now, String(existing.id)));
@@ -823,8 +877,9 @@ apiRouter.post('/visits/:visitId/ecrf/:formCode', requirePermission('edit'), rou
   }
 
   if(hosted){
+    const flatData=flattenSavedFields(data);
     const open=await db.prepare("SELECT id,field_name FROM queries WHERE visit_id=? AND form_code=? AND status NOT IN ('Closed','Cancelled')").all(visitId,formCode);
-    for(const q of open)if(Object.hasOwn(data,String(q.field_name)))await db.prepare('UPDATE queries SET current_value=? WHERE id=?').run(String(data[String(q.field_name)]),q.id);
+    for(const q of open)if(Object.hasOwn(flatData,String(q.field_name)))await db.prepare('UPDATE queries SET current_value=? WHERE id=?').run(String(flatData[String(q.field_name)]),q.id);
   }
   res.json({ ok: true, completionPct, visitCompletion, findings });
 }));
@@ -866,8 +921,8 @@ apiRouter.post('/queries', requirePermission('raise_query'), route(async (req: R
     if(!linkedVisit||!b.form_code)return res.status(400).json({error:'Select a supported form field from this visit.'});
     const f=await db.prepare('SELECT data_json FROM ecrf_forms WHERE visit_id=? AND form_code=?').get(b.visit_id,b.form_code);
     const fields=FORM_FIELDS[String(b.form_code)]||(await dynamicDefinitions(String(linkedVisit.visit_number)))[String(b.form_code)]?.fields.map(x=>x.key);
-    if(!f||!fields?.includes(String(b.field_name)))return res.status(400).json({error:'Select a saved form and supported field from this visit.'});
-    const snapshot=JSON.parse(String(f.data_json));
+    const snapshot=f?flattenSavedFields(JSON.parse(String(f.data_json))):{};
+    if(!f||(!fields?.includes(String(b.field_name))&&!Object.hasOwn(snapshot,String(b.field_name))))return res.status(400).json({error:'Select a saved form and supported field from this visit.'});
     sourceValue=Object.hasOwn(snapshot,String(b.field_name))?String(snapshot[String(b.field_name)]):null;
   }
   const id = 'QRY-'+crypto.randomUUID();
@@ -1060,12 +1115,12 @@ apiRouter.get('/monitoring', route(async (_req: Request, res: Response) => {
     ORDER BY mv.visit_date DESC
   `).all());
   const pendingSdv = (await db.prepare(`
-    SELECT v.id as visit_id, v.visit_number, v.visit_name, v.sdv_status, v.pi_signature_status,
+    SELECT v.id as visit_id, v.visit_number, v.visit_name, v.sdv_status, v.pi_signature_status,v.visit_status,v.edc_completion_pct,
       p.id as participant_record_id, p.participant_id, s.site_code
     FROM visits v
     JOIN participants p ON p.id = v.participant_record_id
     JOIN sites s ON s.id = p.site_id
-    WHERE v.visit_status = 'Completed'
+    WHERE v.visit_status IN ('In Progress','Completed')
     ORDER BY v.target_date DESC
   `).all());
   res.json({ visits, pendingSdv });
@@ -1077,11 +1132,12 @@ apiRouter.post('/sdv/:visitId', requirePermission('verify_sdv'), route(async (re
   const visitId = String(req.params.visitId);
   const visit=await db.prepare('SELECT * FROM visits WHERE id=?'+(process.env.PMP_MODE==='edge-staging'?' FOR UPDATE':'')).get(visitId);
   if(!visit) return res.status(404).json({error:'Visit not found.'});
+  if(process.env.PMP_MODE==='edge-staging'&&(visit.lock_status==='Locked'||visit.freeze_status==='Frozen'))return res.status(423).json({error:'Visit locked or frozen.'});
   if(process.env.PMP_MODE==='edge-staging'&&sdv_status==='Verified'&&visit.visit_status!=='Completed')return res.status(409).json({error:'Complete and submit the visit before verification.'});
   if(!['Not reviewed','Verified','Discrepancy'].includes(sdv_status)) return res.status(400).json({error:'Invalid SDV status.'});
   (await db.prepare('UPDATE visits SET sdv_status = ?, updated_at = ? WHERE id = ?')
     .run(sdv_status, new Date().toISOString(), visitId));
-  (await db.prepare('UPDATE ecrf_forms SET sdv_status = ? WHERE visit_id = ?')
+  (await db.prepare(process.env.PMP_MODE==='edge-staging'?"UPDATE ecrf_forms SET sdv_status = ?,field_sdv_json='{}' WHERE visit_id = ?":'UPDATE ecrf_forms SET sdv_status = ? WHERE visit_id = ?')
     .run(sdv_status, visitId));
   (await logAudit({
     userId: req.authUser!.id,
@@ -1096,6 +1152,27 @@ apiRouter.post('/sdv/:visitId', requirePermission('verify_sdv'), route(async (re
   res.json({ ok: true });
 }));
 
+apiRouter.post('/sdv/:visitId/field',requirePermission('verify_sdv'),route(async(req,res)=>{
+ const db=getDb(),a=req.authUser!,b=req.body||{},id=String(req.params.visitId);
+ const visit=await db.prepare('SELECT * FROM visits WHERE id=? FOR UPDATE').get(id);
+ if(!visit)return res.status(404).json({error:'Visit not found.'});
+ if(visit.lock_status==='Locked'||visit.freeze_status==='Frozen')return res.status(423).json({error:'Visit is locked or frozen.'});
+ const f=await db.prepare('SELECT * FROM ecrf_forms WHERE visit_id=? AND form_code=?').get(id,b.formCode);
+ const reason=String(b.reason||'').trim(),key=String(b.field||''),state=b.status;
+ if(!f||!['Submitted','Signed'].includes(String(f.status))||f.version!==b.expectedVersion||!['Verified','Discrepancy'].includes(state)||!reason||reason.length>500)return res.status(409).json({error:'Review the current submitted form and enter source reference or discrepancy reason.'});
+ const saved=flattenSavedFields(JSON.parse(String(f.data_json)));if(!Object.hasOwn(saved,key)||saved[key]===''||saved[key]===null||saved[key]==='Unanswered'||typeof saved[key]==='object')return res.status(400).json({error:'Select an answered field.'});
+ const checks=JSON.parse(String(f.field_sdv_json||'{}')),now=new Date().toISOString();
+ checks[key]={status:state,reviewedAt:now,reviewedBy:a.full_name,version:f.version,reason};
+ const dataKeys=Object.keys(saved).filter(k=>saved[k]!==null&&saved[k]!==''&&saved[k]!=='Unanswered');
+ const all=dataKeys.every(k=>checks[k]?.status==='Verified'&&checks[k]?.version===f.version);
+ const status=Object.values(checks).some((c:any)=>c.status==='Discrepancy')?'Discrepancy':all?'Verified':'Not reviewed';
+ await db.prepare('UPDATE ecrf_forms SET field_sdv_json=?,sdv_status=? WHERE id=?').run(JSON.stringify(checks),status,f.id);
+ const forms=await db.prepare('SELECT sdv_status FROM ecrf_forms WHERE visit_id=?').all(id);
+ const visitStatus=forms.every(x=>x.sdv_status==='Verified')&&visit.visit_status==='Completed'?'Verified':forms.some(x=>x.sdv_status==='Discrepancy')?'Discrepancy':'Not reviewed';
+ await db.prepare('UPDATE visits SET sdv_status=?,updated_at=? WHERE id=?').run(visitStatus,now,id);
+ await logAudit({userId:a.id,userName:a.full_name,userRole:a.role,action:'FIELD_SDV',entityType:'ecrf_form',entityId:String(f.id),participantId:String(visit.participant_record_id),visitId:id,formName:String(f.form_code),fieldName:key,newValue:state,reason,recordVersion:Number(f.version)});
+ res.json({ok:true,status,visitStatus});
+}));
 apiRouter.post('/sign/:visitId', requirePermission('sign'), route(async (req: Request, res: Response) => {
   if (process.env.PMP_MODE === 'edge-staging') return res.status(403).json({ error: 'Clinical electronic signatures require validation and are disabled in hosted staging.' });
   const db = getDb();

@@ -1,4 +1,4 @@
-import { useEffect, useState, lazy, Suspense } from 'react';
+import { useEffect, useState, useRef, lazy, Suspense } from 'react';
 import { ShieldCheck, LockKeyhole, ArrowLeft, ArrowRight, Hospital, BriefcaseBusiness, Building2, Eye, EyeOff, Activity, AlertTriangle } from 'lucide-react';
 import type {UserAccount} from './types';
 import {portalForRole, type Portal} from './lib/workspace';
@@ -14,7 +14,9 @@ export default function EdgeLogin() {
  const [config,setConfig]=useState<PublicConfig|null>(null),[error,setError]=useState(''),[notice,setNotice]=useState('');
  const [portal,setPortal]=useState<Portal|null>(null),[email,setEmail]=useState(''),[password,setPassword]=useState(''),[show,setShow]=useState(false);
  const [session,setSession]=useState<Session|null>(null),[busy,setBusy]=useState(false),[change,setChange]=useState(false);
- const signOut=(keepPortal=false)=>{setAccessToken('');setSession(null);setPassword('');setShow(false);setChange(false);if(!keepPortal){setPortal(null);setEmail('');}};
+ const [setupMfa,setSetupMfa]=useState(false),[mfa,setMfa]=useState<{token:string;factor:string;secret?:string;challenge?:string;phone?:boolean}|null>(null),[otp,setOtp]=useState('');
+ const currentToken=useRef('');
+ const signOut=(keepPortal=false)=>{const token=currentToken.current;currentToken.current='';if(token&&config)void fetch(CLINXEL_PROJECT_URL+'/auth/v1/logout?scope=local',{method:'POST',headers:{apikey:config.publishableKey,Authorization:'Bearer '+token},cache:'no-store',signal:AbortSignal.timeout(5000)}).catch(()=>{});setAccessToken('');setSession(null);setMfa(null);setOtp('');setSetupMfa(false);setPassword('');setShow(false);setChange(false);if(!keepPortal){setPortal(null);setEmail('');}};
  useEffect(()=>{
   const expire=()=>{signOut(true);setError('Your session ended. Sign in again.');};
   window.addEventListener('clinxel-session-expired',expire);
@@ -29,27 +31,69 @@ export default function EdgeLogin() {
   }).catch(()=>{if(!disposed)setError('Secure backend unavailable. Refresh to retry.');}).finally(()=>clearTimeout(timer));
   return()=>{disposed=true;controller.abort();clearTimeout(timer);window.removeEventListener('clinxel-session-expired',expire);};
  },[]);
+ useEffect(()=>{
+   if(!session)return;
+   let last=Date.now();
+   const activity=()=>{last=Date.now()};
+   const watch=()=>{if(Date.now()-last>=15*60000){signOut(true);setError('Signed out after 15 minutes of inactivity. Sign in again.')}};
+   const events=['pointerdown','keydown','touchstart','scroll'];
+   events.forEach(e=>window.addEventListener(e,activity,{passive:true}));
+   document.addEventListener('visibilitychange',watch);
+   const interval=setInterval(watch,1000);
+   return()=>{clearInterval(interval);events.forEach(e=>window.removeEventListener(e,activity));document.removeEventListener('visibilitychange',watch);};
+ },[session,config]);
+ const authRequest=async(path:string,token:string,body?:Record<string,unknown>)=>{
+   if(!config)throw new Error();const response=await fetch(CLINXEL_PROJECT_URL+'/auth/v1'+path,{method:body?'POST':'GET',headers:{apikey:config.publishableKey,Authorization:'Bearer '+token,...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{}),cache:'no-store',redirect:'error',signal:AbortSignal.timeout(20000)});
+   const data=await response.json();if(!response.ok)throw new Error('Authentication step failed. Check the code or try signing in again.');return data;
+ };
+ const readProfile=async(token:string)=>{
+   const readSession=(regional:boolean)=>fetch(edgeUrl('/api/users',regional),{headers:{Authorization:'Bearer '+token},cache:'no-store',signal:AbortSignal.timeout(20000)});
+   let verified:Response;try{verified=await readSession(true);}catch{verified=await readSession(false);}
+   if([502,503,504].includes(verified.status))verified=await readSession(false);
+   if(!verified.ok)throw new Error('Assigned access could not be verified.');const profile=await verified.json() as Session;
+   if(!profile?.currentUser?.id)throw new Error('Invalid workspace.');
+   if(portalForRole(profile.currentUser.role)!==portal)throw new Error('This account belongs to a different portal. Select its assigned workspace.');
+   return profile;
+ };
+ const completeLogin=async(token:string)=>{const profile=await readProfile(token);currentToken.current=token;setAccessToken(token);setSession(profile);setMfa(null);setOtp('');setSetupMfa(false);setChange(Boolean(profile.currentUser.passwordChangeRequired));};
  const signIn=async(e:React.FormEvent)=>{
   e.preventDefault();if(!config||busy||!portal)return;setBusy(true);setError('');setNotice('');
   void import('./App').catch(()=>{});
   try{
     const response=await fetch(CLINXEL_PROJECT_URL+'/auth/v1/token?grant_type=password',{method:'POST',headers:{apikey:config.publishableKey,'Content-Type':'application/json'},body:JSON.stringify({email,password}),cache:'no-store',redirect:'error',signal:AbortSignal.timeout(30000)});
-    setPassword('');const data=await response.json();if(!response.ok||typeof data.access_token!=='string')throw new Error();
-    const readSession=(regional:boolean)=>fetch(edgeUrl('/api/users',regional),{headers:{Authorization:'Bearer '+data.access_token},cache:'no-store',signal:AbortSignal.timeout(20000)});
-    let verified:Response;try{verified=await readSession(true);}catch{verified=await readSession(false);}
-    if([502,503,504].includes(verified.status))verified=await readSession(false);
-    if(!verified.ok)throw new Error();const profile=await verified.json() as Session;
-    if(!profile?.currentUser?.id)throw new Error();
-    if(portalForRole(profile.currentUser.role)!==portal){setError('This account belongs to a different portal. Go back and select its assigned workspace.');return;}
-    setAccessToken(data.access_token);setSession(profile);setChange(Boolean(profile.currentUser.passwordChangeRequired));
-  }catch{setAccessToken('');setError('Sign-in unsuccessful. Check your credentials and assigned access.');}finally{setBusy(false);}
+    setPassword('');const data=await response.json();if(!response.ok||typeof data.access_token!=='string')throw new Error('Sign-in unsuccessful. Check your credentials.');
+    const token=data.access_token;currentToken.current=token;
+    const identity=await authRequest('/user',token);
+    const verified=(identity.factors||[]).filter((f:any)=>f.status==='verified');
+    const factor=verified.find((f:any)=>f.factor_type==='totp')||verified.find((f:any)=>f.factor_type==='phone');
+    if(verified.length&&!factor)throw new Error('Your registered MFA factor is not supported in this portal. Contact your administrator.');
+    if(factor){
+     const phone=factor.factor_type==='phone';
+     const challenge=phone?await authRequest('/factors/'+encodeURIComponent(factor.id)+'/challenge',token,{channel:'sms'}):null;
+     setMfa({token,factor:factor.id,phone,challenge:challenge?.id});return;
+    }
+    if(setupMfa){
+      await readProfile(token);
+      const result=await authRequest('/factors',token,{factor_type:'totp',friendly_name:'CLINXEL '+new Date().toISOString().slice(0,19),issuer:'CLINXEL'});
+      if(!result.id||!result.totp?.secret)throw new Error('Authenticator setup is unavailable.');
+      setMfa({token,factor:result.id,secret:result.totp.secret});return;
+    }
+    await completeLogin(token);
+  }catch(e:any){signOut(true);setError(e.message||'Sign-in unsuccessful. Check your credentials and assigned access.');}finally{setBusy(false);}
  };
+ const verifyMfa=async(e:React.FormEvent)=>{
+  e.preventDefault();if(!mfa||busy||!/^\d{6}$/.test(otp))return;setBusy(true);setError('');
+  try{const base='/factors/'+encodeURIComponent(mfa.factor),challenge=mfa.challenge?{id:mfa.challenge}:await authRequest(base+'/challenge',mfa.token,{});const result=await authRequest(base+'/verify',mfa.token,{challenge_id:challenge.id,code:otp});if(typeof result.access_token!=='string')throw new Error('MFA verification failed.');await completeLogin(result.access_token);}
+  catch(e:any){setError(e.message||'Invalid or expired verification code. Sign in again if needed.');setOtp('');}finally{setBusy(false)}
+ };
+ useEffect(()=>{if(!mfa)return;const timer=setTimeout(()=>{signOut(true);setError('Verification timed out. Sign in again.');},5*60000);return()=>clearTimeout(timer)},[mfa]);
  const passwordSaved=()=>{signOut(true);setError('');setNotice('Password changed. Sign in using your new password.');};
  if(session){
   if(session.currentUser.passwordChangeRequired)return <main className="min-h-screen bg-slate-100 flex items-center justify-center p-5"><PasswordForm temporary onSaved={passwordSaved} onCancel={()=>signOut(true)}/></main>;
   return <><Suspense fallback={<main className="p-8 text-slate-600" role="status">Opening authorized workspace…</main>}><App initialSession={session} onSignOut={()=>signOut()} onChangePassword={()=>setChange(true)}/></Suspense>
   {change&&<div role="dialog" aria-modal="true" aria-label="Change password" className="fixed inset-0 z-[100] bg-slate-950/50 p-4 flex items-center justify-center overflow-auto"><PasswordForm onSaved={passwordSaved} onCancel={()=>setChange(false)}/></div>}</>;
  }
+ if(mfa)return <main className="min-h-screen bg-slate-100 flex items-center justify-center p-4"><form className="w-full max-w-md rounded-2xl border bg-white p-7 space-y-4" onSubmit={verifyMfa}><ShieldCheck className="text-teal-700" size={30}/><h2 className="text-xl font-bold">Two-factor authentication</h2>{mfa.secret?<><p className="text-sm">In your authenticator app, add a time-based account manually for CLINXEL using this private setup key. Do not share or store it in study records.</p><div className="bg-slate-100 rounded p-3 font-mono text-sm break-all select-all">{mfa.secret}</div></>:<p className="text-sm">Enter the six-digit code {mfa.phone?'sent to your registered phone':'from your authenticator app'}.</p>}<input autoComplete="one-time-code" inputMode="numeric" pattern="[0-9]{6}" maxLength={6} required value={otp} onChange={e=>setOtp(e.target.value.replace(/[^0-9]/g,''))} className="w-full border rounded-xl px-4 py-3 text-xl tracking-widest" placeholder="000000"/>{error&&<p role="alert" className="text-sm text-rose-700">{error}</p>}<button disabled={busy||otp.length!==6} className="w-full bg-teal-700 text-white rounded-xl py-3 font-semibold disabled:opacity-50">Verify and sign in</button><button type="button" disabled={busy} className="w-full border rounded-xl py-2 text-sm" onClick={()=>signOut(true)}>Cancel / sign in again</button></form></main>;
  const selected=portals.find(x=>x.id===portal);
  return <main className="min-h-screen bg-[#f3f7fa] text-slate-900 flex flex-col">
  <header className="max-w-7xl w-full mx-auto flex items-center justify-between px-5 sm:px-10 py-6">
@@ -69,6 +113,7 @@ export default function EdgeLogin() {
   <form onSubmit={signIn} className="space-y-4 mt-8">
    <label className="block text-sm font-medium">Email<input type="email" autoComplete="username" required value={email} onChange={e=>setEmail(e.target.value)} className="mt-2 block w-full rounded-xl border border-slate-300 p-3 text-sm focus:ring-2 focus:ring-teal-600/30 focus:outline-none"/></label>
    <label className="block text-sm font-medium">Password<div className="relative mt-2"><input type={show?'text':'password'} autoComplete="current-password" required value={password} onChange={e=>setPassword(e.target.value)} className="block w-full rounded-xl border border-slate-300 p-3 pr-11 text-sm focus:ring-2 focus:ring-teal-600/30 focus:outline-none"/><button type="button" aria-label={show?'Hide password':'Show password'} className="absolute right-3 top-3 text-slate-500" onClick={()=>setShow(!show)}>{show?<EyeOff size={18}/>:<Eye size={18}/>}</button></div></label>
+   <label className="flex items-center gap-2 text-xs text-slate-600"><input type="checkbox" checked={setupMfa} onChange={e=>setSetupMfa(e.target.checked)}/> Set up an authenticator app (recommended for test accounts)</label>
    {!config&&!error&&<p role="status" className="text-xs text-slate-500">Connecting to secure backend…</p>}
    {error&&<p role="alert" className="text-sm text-rose-700 rounded-lg bg-rose-50 p-3">{error}</p>}{notice&&<p role="status" className="text-sm text-teal-800 bg-teal-50 rounded-lg p-3">{notice}</p>}
    <button type="submit" disabled={!config||busy} className="flex gap-2 justify-center items-center w-full p-3.5 rounded-xl bg-teal-700 hover:bg-teal-800 text-white font-semibold disabled:opacity-50"><LockKeyhole size={17}/>{busy?'Signing in…':'Sign in'}</button>

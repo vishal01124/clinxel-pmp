@@ -32,7 +32,7 @@ CREATE OR REPLACE FUNCTION ${s}.clinxel_workspace_version() RETURNS integer LANG
   const global = `${actor} IN ${globalRoles}`;
   const pii = `(${actor} IN ('Clinical Research Coordinator','Principal Investigator') AND EXISTS (SELECT 1 FROM clinxel_pmp.users u WHERE u.id=current_setting('clinxel.actor_id',true) AND u.can_access_pii=1))`;
   const predicate = {
-    sites:'clinxel_pmp.clinxel_scope_site(id)',
+    sites:`(clinxel_pmp.clinxel_scope_site(id) OR ${actor}='Finance Officer')`,
     participants:site,
     participant_pii:`(${pii} AND ${child})`,
     consent_records:child, eligibility_assessments:child, visits:child,ecrf_forms:child,lesions:child,implanted_devices:child,

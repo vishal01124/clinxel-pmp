@@ -31,12 +31,16 @@ export async function resolveEdgeIdentity(authorization: string | undefined, req
       signal: AbortSignal.timeout(10000), redirect: 'error',
     });
     if (!response.ok) return null;
-    const user = await response.json() as { id?: string; is_anonymous?: boolean; email_confirmed_at?: string; banned_until?: string; app_metadata?: Record<string,unknown> };
+    const user = await response.json() as { id?: string; is_anonymous?: boolean; email_confirmed_at?: string; banned_until?: string; app_metadata?: Record<string,unknown>; factors?:Array<{status?:string}> };
     if (!user.id || !AUTH_UUID.test(user.id) || user.is_anonymous || !user.email_confirmed_at ||
         (user.banned_until && Date.parse(user.banned_until) > Date.now())) return null;
     // Credential epoch comes from server-controlled Auth metadata, not user metadata.
     // The Auth server has already verified the token; reject tokens issued before
     // a CLINXEL password reset, without adding another database call.
+    if(user.factors?.some(f=>f.status==='verified')){
+      const claims=JSON.parse(Buffer.from(token.split('.')[1],'base64url').toString('utf8'));
+      if(claims.sub!==user.id||claims.aal!=='aal2')return null;
+    }
     const epoch=user.app_metadata?.clinxel_credential_epoch;
     if(epoch){
       const claims=JSON.parse(Buffer.from(token.split('.')[1],'base64url').toString('utf8'));

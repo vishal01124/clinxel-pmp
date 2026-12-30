@@ -25,7 +25,7 @@ export function workspaceRole(value: unknown): value is WorkspaceRole {
 const common = ['/users','/study-config'];
 const clinicalReads = ['/dashboard','/sites','/participants','/participants/[^/]+/profile','/followups','/visits/[^/]+/ecrf','/queries','/queries/[^/]+/messages','/safety','/devices/ifu','/deviations','/documents'];
 const reads: Record<WorkspaceRole,string[]> = {
-  'System Administrator': ['/dashboard','/sites','/access/users','/phase0/rtm','/reports/summary'],
+  'System Administrator': ['/dashboard','/sites','/access/users','/access/cros','/phase0/rtm','/reports/summary'],
   'Sponsor': ['/dashboard','/reports/summary'],
   'CRO Project Manager': ['/dashboard','/sites','/monitoring','/deviations','/reports/summary','/phase0/rtm'],
   'Clinical Research Associate': [...clinicalReads,'/monitoring'],
@@ -37,10 +37,10 @@ const reads: Record<WorkspaceRole,string[]> = {
   'Finance Officer': [],
 };
 const writes: Record<WorkspaceRole,string[]> = {
-  'System Administrator': ['/sites','/access/users','/access/users/[^/]+/status','/access/users/[^/]+/password'],
+  'System Administrator': ['/sites','/access/users','/access/users/[^/]+/status','/access/users/[^/]+/password','/access/users/[^/]+/assignment','/access/cros'],
   'Sponsor': [],
   'CRO Project Manager': ['/sites'],
-  'Clinical Research Associate': ['/queries','/queries/[^/]+/close','/queries/[^/]+/reopen','/sdv/[^/]+'],
+  'Clinical Research Associate': ['/queries','/queries/[^/]+/close','/queries/[^/]+/reopen','/sdv/[^/]+','/sdv/[^/]+/field'],
   'Principal Investigator': ['/participants/[^/]+/eligibility','/participants/[^/]+/eligibility/review','/visits/[^/]+/ecrf/[^/]+','/queries/[^/]+/respond'],
   'Clinical Research Coordinator': ['/participants','/participants/[^/]+/consent','/participants/[^/]+/eligibility','/participants/[^/]+/enroll','/participants/[^/]+/exit','/followups/[^/]+/calls','/followups/[^/]+/miss','/visits/[^/]+/ecrf/[^/]+','/queries/[^/]+/respond','/safety/ae'],
   'Data Manager': ['/queries','/queries/[^/]+/close','/queries/[^/]+/reopen'],
@@ -52,6 +52,7 @@ export function canUseRoute(role: WorkspaceRole, method: string, path: string): 
   if(method==='POST' && /^\/auth\/password\/?$/.test(path))return true;
   if(method==='GET' && /^\/management(?:\/records\/[^/]+\/file)?$/.test(path))return true;
   if(method==='POST' && /^\/management(?:\/[^/]+\/transition)?$/.test(path))return true;
+  if(method==='POST' && /^\/pi-reopen\/[^/]+$/.test(path))return role==='Principal Investigator';
   if(method==='POST' && /^\/pi-sign\/[^/]+$/.test(path))return role==='Principal Investigator';
   const routes = method === 'GET' ? [...common,...reads[role]] : method === 'POST' ? writes[role] : [];
   return routes.some(pattern => new RegExp('^'+pattern+'/?$').test(path));

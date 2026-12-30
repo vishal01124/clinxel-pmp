@@ -16,7 +16,7 @@ const rules:Record<string,{create:string[];review:string[];site?:boolean}>={
  crf:{create:[DM,PM],review:[QA]},task:{create:[PM,CRA,PI,DM,QA],review:[PM,CRA,PI,DM,QA],site:true},
  milestone:{create:[PM,CRA],review:[PM,SP],site:true},training:{create:[PM,CRA,PI,CRC],review:[PI,QA,CRA,PM],site:true},
  regulatory:{create:[PM,CRC,CRA,PI],review:[QA,PM],site:true},etmf:{create:[PM,CRC,CRA,PI,QA],review:[QA,PM,CRA],site:true},
- budget:{create:[FIN,PM],review:[SP]},invoice:{create:[FIN],review:[SP,PM]},
+ budget:{create:[FIN,PM],review:[SP],site:true},invoice:{create:[FIN],review:[SP,PM],site:true},
  lock:{create:[DM],review:[QA]},closeout:{create:[PM,DM],review:[SP]},
  optional:{create:[PM,DM],review:[QA]},
 };
@@ -28,6 +28,8 @@ function visibleKind(k:string,role:string){return role===FIN?['budget','invoice'
 function siteScope(req:Request,site:any,kind:string){
  const a=req.authUser!;
  if(site && !rules[kind]?.site)return false;
+ if(a.role===FIN)return ['budget','invoice'].includes(kind);
+ 
  if(SITE_ROLES.includes(a.role))return Boolean(site&&a.assignedSites.includes(site));
  return !site||central.includes(a.role);
 }
@@ -70,7 +72,7 @@ managementRouter.get('/management',route(async(req,res)=>{
  const records=(await db.prepare("SELECT id,kind,site_id,title,owner_id,status,revision,due_date,created_at,updated_at,history_json,    CASE WHEN kind='etmf' THEN ((payload_json::jsonb - 'fileBase64') || jsonb_build_object('hasFile',jsonb_exists(payload_json::jsonb,'fileBase64')))::text ELSE payload_json END AS payload_json    FROM management_records ORDER BY created_at DESC").all()).filter(r=>visibleKind(String(r.kind),a.role));
  // Restrict draft CRF visibility to central roles; sponsor does not receive uploaded file contents.
  const rows=records.filter(r=>r.kind!=='control').map(r=>publicRecord(r,a.role,a.id));
- const siteList=a.role===FIN?[]:await db.prepare('SELECT id,site_code,hospital_name FROM sites ORDER BY site_code').all();
+ const siteList=await db.prepare('SELECT id,site_code,hospital_name FROM sites ORDER BY site_code').all();
  const study=await db.prepare('SELECT study_id,study_title,protocol_version,protocol_date,study_design,planned_enrolment,followup_duration_months,ctri_number,sponsor,cro FROM study_config LIMIT 1').get();
  res.json({userRole:a.role,records:rows,sites:siteList,study,control:records.find(r=>r.id==='study-control')?.status||'Open',
   rules:Object.fromEntries(Object.entries(rules).filter(([k])=>visibleKind(k,a.role)).map(([k,v])=>[k,{create:v.create.includes(a.role),review:canReviewRole(v.review,a.role),site:!!v.site}])),
@@ -87,6 +89,9 @@ managementRouter.post('/management',route(async(req,res)=>{
  const out:Record<string,unknown>={description:txt(p.description,2000),reference:txt(p.reference,200)};
  if(kind==='study'){
    if(!txt(p.studyCode,80)||!txt(p.design,100)||!txt(p.sponsor,120)||!txt(p.protocolVersion,40)||!Number.isInteger(Number(p.target))||Number(p.target)<1||Number(p.target)>100000||!Number.isInteger(Number(p.followupMonths))||Number(p.followupMonths)<1||Number(p.followupMonths)>120)return res.status(400).json({error:'Complete study code, design, sponsor, protocol version, target and follow-up months.'});
+   const codes=await getDb().prepare("SELECT payload_json FROM management_records WHERE kind='study'").all();
+   const studyCode=txt(p.studyCode,80);
+   if(await getDb().prepare('SELECT study_id FROM study_config WHERE lower(study_id)=lower(?)').get(studyCode)||codes.some(r=>String(parse(r.payload_json).studyCode).toLowerCase()===studyCode.toLowerCase()))return res.status(409).json({error:'Study code already exists.'});
    Object.assign(out,{studyCode:txt(p.studyCode,80),design:txt(p.design,100),sponsor:txt(p.sponsor,120),protocolVersion:txt(p.protocolVersion,40),target:Number(p.target),followupMonths:Number(p.followupMonths)});
  }else if(kind==='amendment'){
    if(!txt(p.protocolVersion,40)||!validDate(p.effectiveDate)||!out.description||!out.reference)return res.status(400).json({error:'Version, proposed effective date, approval reference and change summary required.'});
@@ -178,4 +183,22 @@ managementRouter.post('/pi-sign/:visitId',route(async(req,res)=>{
  await db.prepare("UPDATE visits SET pi_signature_status='Signed',version=version+1,updated_at=? WHERE id=?").run(now,visit.id);
  await logAudit({userId:a.id,userName:a.full_name,userRole:a.role,action:'PI_TEST_ATTESTATION',entityType:'visit',entityId:String(visit.id),participantId:String(visit.participant_record_id),visitId:String(visit.id),newValue:hash,reason:meaning,recordVersion:Number(visit.version)});
  res.json({id,hash});
+}));
+
+// Only assigned PI can withdraw a test attestation, retaining the old signature and audit history.
+managementRouter.post('/pi-reopen/:visitId',route(async(req,res)=>{
+ const a=req.authUser!,b=req.body||{},db=getDb(),reason=txt(b.reason,500);
+ if(a.role!==PI||!hosted())return res.status(403).json({error:'Assigned PI required.'});
+ const visit=await db.prepare('SELECT * FROM visits WHERE id=? FOR UPDATE').get(req.params.visitId);
+ if(!visit)return res.status(404).json({error:'Visit not found.'});
+ if(visit.pi_signature_status!=='Signed'||visit.version!==b.expectedVersion||visit.freeze_status==='Frozen'||visit.lock_status==='Locked'||!reason||b.confirm!==true||typeof b.password!=='string'||!b.password||b.password.length>512)return res.status(409).json({error:'Enter a reason and password for the current signed, unlocked visit.'});
+ const key=process.env.SUPABASE_ANON_KEY||process.env.CLINXEL_PUBLISHABLE_KEY;
+ const proof=await fetch('https://'+CLINXEL_PROJECT_REF+'.supabase.co/auth/v1/token?grant_type=password',{method:'POST',headers:{apikey:key||'','Content-Type':'application/json'},body:JSON.stringify({email:a.email,password:b.password}),signal:AbortSignal.timeout(10000),redirect:'error'});
+ if(!proof.ok||(await proof.json()).user?.id!==a.id)return res.status(403).json({error:'Password verification failed.'});
+ const now=new Date().toISOString();
+ await db.prepare("UPDATE electronic_signatures SET is_valid=0,invalidated_reason=? WHERE visit_id=? AND is_valid=1").run(reason,visit.id);
+ await db.prepare("UPDATE ecrf_forms SET status='Submitted',pi_signed_by=NULL,pi_signed_at=NULL,sdv_status='Re-verification required',field_sdv_json='{}' WHERE visit_id=? AND status='Signed'").run(visit.id);
+ await db.prepare("UPDATE visits SET pi_signature_status='Pending',sdv_status='Re-verification required',version=version+1,updated_at=? WHERE id=?").run(now,visit.id);
+ await logAudit({userId:a.id,userName:a.full_name,userRole:a.role,action:'PI_TEST_ATTESTATION_WITHDRAWN',entityType:'visit',entityId:String(visit.id),participantId:String(visit.participant_record_id),visitId:String(visit.id),previousValue:'Signed',newValue:'Pending',reason,recordVersion:Number(visit.version)});
+ res.json({ok:true});
 }));

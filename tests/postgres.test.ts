@@ -10,6 +10,7 @@ import { initSchema } from '../server/db/schema.js';
 import { ELIGIBILITY_CRITERIA } from '../server/services/screeningWorkflow.js';
 import { PROTOCOL_FORMS, normalizeDefinition } from '../server/services/protocolForms.js';
 import { normalizeStagingForm, requiredForms } from '../server/services/edcWorkflow.js';
+import { buildEnterpriseSql } from '../scripts/enterprise-schema.mjs';
 import { buildManagementSql } from '../scripts/management-schema.mjs';
 import { buildWorkspaceScopeSql } from '../scripts/workspace-scope.mjs';
 import { seedStagingConfiguration } from '../server/db/stagingSeed.js';
@@ -147,10 +148,11 @@ test('isolated PostgreSQL schema, API reads, linked write workflows and rollback
       }
       await pg.exec(buildWorkspaceScopeSql());
       await pg.exec(buildManagementSql({test:true}));
+      await pg.exec(buildEnterpriseSql({test:true}));
       scoped=true;
       edgeServer = createEdgeApp().listen(0,'127.0.0.1'); await once(edgeServer,'listening');
       const edgeBase = 'http://127.0.0.1:' + (edgeServer.address() as {port:number}).port + '/clinxel-api';
-      const health=await fetch(edgeBase+'/health');assert.equal(health.status,200);const healthBody=await health.json();assert.equal(healthBody.performanceVersion,1);assert.equal(healthBody.clinicalWorkflowVersion,4);assert.equal(healthBody.portalWorkflowVersion,1);
+      const health=await fetch(edgeBase+'/health');assert.equal(health.status,200);const healthBody=await health.json();assert.equal(healthBody.performanceVersion,1);assert.equal(healthBody.clinicalWorkflowVersion,5);assert.equal(healthBody.portalWorkflowVersion,2);assert.equal(healthBody.enterpriseVersion,1);
       assert.equal((await fetch(edgeBase+'/api/users',{headers:{'x-user-id':'USR-01'}})).status,401);
       assert.equal((await fetch(edgeBase+'/api/users',{headers:{Authorization:'Bearer other-token'}})).status,401);
       assert.equal((await fetch(edgeBase+'/api/users',{headers:{Authorization:'Bearer staging-token',Origin:'https://example.org'}})).status,403);
@@ -302,6 +304,27 @@ test('isolated PostgreSQL schema, API reads, linked write workflows and rollback
       await edgeApi('/visits/'+site1V0.id+'/ecrf/'+histCode,'crc',{...baseForm,expectedVisitVersion:site1V0.version,data:historyData});
       const craHistory=await edgeApi('/visits/'+site1V0.id+'/ecrf','cra');
       assert.equal(JSON.parse(craHistory.forms.find((f:any)=>f.form_code===histCode).data_json).diabetes,'No');
+      const historyForm=craHistory.forms.find((f:any)=>f.form_code===histCode);
+      const fieldReview={formCode:histCode,field:'diabetes',status:'Verified',reason:'Synthetic source verified',expectedVersion:historyForm.version};
+      await edgeApi('/sdv/'+site1V0.id+'/field','crc',fieldReview,403);
+      await edgeApi('/sdv/'+v0.id+'/field','cra',fieldReview,404);
+      await edgeApi('/sdv/'+site1V0.id+'/field','cra',fieldReview);
+      const verifiedField=(await edgeApi('/visits/'+site1V0.id+'/ecrf','cra')).forms.find((f:any)=>f.form_code===histCode);
+      assert.equal(JSON.parse(verifiedField.field_sdv_json).diabetes.status,'Verified');
+      const lesionCode='PMP_LESION_PCI_V2';
+      const lesionFields=craHistory.definitions[lesionCode].fields;
+      const lesion=Object.fromEntries(lesionFields.map((f:any)=>[f.key,f.type==='select'?f.options[0]:f.type==='number'?1:'Synthetic source']));
+      const freshVisit=await edgeApi('/visits/'+site1V0.id+'/ecrf','crc');
+      await edgeApi('/visits/'+site1V0.id+'/ecrf/'+lesionCode,'crc',{...baseForm,expectedVisitVersion:freshVisit.visit.version,data:{...lesion,additional_lesions:[{...lesion,artery:'Synthetic additional artery'}]}});
+      const lesionRead=await edgeApi('/visits/'+site1V0.id+'/ecrf','cra');
+      const lesionForm=lesionRead.forms.find((f:any)=>f.form_code===lesionCode);
+      assert.equal(JSON.parse(lesionForm.data_json).additional_lesions[0].artery,'Synthetic additional artery');
+      await edgeApi('/sdv/'+site1V0.id+'/field','cra',{formCode:lesionCode,field:'additional_lesions.0.artery',status:'Verified',reason:'Synthetic record',expectedVersion:lesionForm.version});
+      const repeatQuery=await edgeApi('/queries','cra',{site_id:site.id,participant_record_id:participant.id,visit_id:site1V0.id,form_code:lesionCode,field_name:'additional_lesions.0.artery',description:'Check additional lesion'},201);
+      assert.equal((await edgeApi('/queries','cra')).find((q:any)=>q.id===repeatQuery.id).original_value,'Synthetic additional artery');
+      await edgeApi('/queries/'+repeatQuery.id+'/respond','crc',{message:'Checked source'});
+      await edgeApi('/queries/'+repeatQuery.id+'/close','cra',{});
+
       const fieldQuery=await edgeApi('/queries','cra',{site_id:site.id,participant_record_id:participant.id,visit_id:site1V0.id,form_code:histCode,field_name:'diabetes',description:'Check synthetic diabetes status'},201);
       await edgeApi('/queries','cra',{site_id:site.id,participant_record_id:participant.id,visit_id:site1V0.id,form_code:histCode,field_name:'invented_field',description:'Invalid field'},400);
       const craQuery=(await edgeApi('/queries','cra')).find((q:any)=>q.id===fieldQuery.id);assert.equal(craQuery.original_value,'No');
@@ -325,7 +348,7 @@ test('isolated PostgreSQL schema, API reads, linked write workflows and rollback
       assert.equal(savedFollow.visit.visit_status,'Completed');
       // Management workflow, separation of duties and site-scope.
       const management=await edgeApi('/management','sponsor');assert.equal(management.control,'Open');
-      const budget=await edgeApi('/management','finance',{kind:'budget',title:'Synthetic budget',payload:{reference:'TEST-BUDGET',amount:12000}},201);
+      const budget=await edgeApi('/management','finance',{kind:'budget',title:'Synthetic budget',site_id:site2.id,payload:{reference:'TEST-BUDGET',amount:12000}},201);
       await edgeApi('/management/'+budget.id+'/transition','finance',{action:'Submit',revision:1,reason:'Ready for review'});
       await edgeApi('/management/'+budget.id+'/transition','finance',{action:'Approve',revision:2,reason:'Not allowed'},403);
       assert.ok((await edgeApi('/management','staging')).records.find((r:any)=>r.id===budget.id).canReview);
@@ -352,6 +375,21 @@ test('isolated PostgreSQL schema, API reads, linked write workflows and rollback
       await edgeApi('/pi-sign/'+v1.id,'pi',{confirm:true,password:'synthetic-pi-password',expectedVersion:signData.visit.version});
       assert.equal((await edgeApi('/visits/'+v1.id+'/ecrf','created')).visit.pi_signature_status,'Signed');
       await edgeApi('/followups/'+v1.id+'/miss','created',{missed_reason:'Not allowed'},423);
+      const signedData=await edgeApi('/visits/'+v1.id+'/ecrf','pi');
+      const reopen={confirm:true,password:'synthetic-pi-password',reason:'Synthetic correction requires renewed review',expectedVersion:signedData.visit.version};
+      await edgeApi('/pi-reopen/'+v1.id,'created',reopen,403);
+      await edgeApi('/pi-reopen/'+v1.id,'pi',{...reopen,password:'wrong'},403);
+      await edgeApi('/pi-reopen/'+v1.id,'pi',reopen);
+      const reopenedVisit=await edgeApi('/visits/'+v1.id+'/ecrf','pi');
+      assert.equal(reopenedVisit.visit.pi_signature_status,'Pending');
+      assert.equal(reopenedVisit.visit.sdv_status,'Re-verification required');
+      assert.equal(reopenedVisit.forms.every((f:any)=>f.status==='Submitted'),true);
+      scoped=false;
+      const invalidated=await pg.query("SELECT is_valid,invalidated_reason FROM electronic_signatures WHERE visit_id=$1",[v1.id]);
+      scoped=true;
+      assert.equal(invalidated.rows.length,1);
+      assert.equal(Number((invalidated.rows[0] as any).is_valid),0);
+
       const lock=await edgeApi('/management','dm',{kind:'lock',title:'Test lock request',payload:{action:'Lock',description:'Readiness check'}},201);
       await edgeApi('/management/'+lock.id+'/transition','dm',{action:'Submit',revision:1,reason:'Test request'});
       await edgeApi('/management/'+lock.id+'/transition','qa',{action:'Approve',revision:2,reason:'Should not lock unfinished study'},409);
@@ -375,6 +413,26 @@ test('isolated PostgreSQL schema, API reads, linked write workflows and rollback
       assert.equal(auditRows.rows.filter((r:any)=>r.action==='ADMIN_PASSWORD_RESET').length,1);
       assert.equal(auditRows.rows.filter((r:any)=>r.action==='SELF_PASSWORD_CHANGED').length,3);
       assert.ok(!JSON.stringify(auditRows.rows).includes('personal-password'));
+
+      const cro=await edgeApi('/access/cros','staging',{code:'CRO-TEST',name:'Synthetic CRO'},201);
+      await edgeApi('/access/cros','staging',{code:'CRO-TEST',name:'Duplicate'},409);
+      await edgeApi('/access/cros','crc',undefined,403);
+      await edgeApi('/access/cros','sponsor',{code:'OTHER-CRO',name:'No permission'},403);
+      assert.ok((await edgeApi('/access/cros','staging')).some((c:any)=>c.id===cro.id));
+      const newSite=await edgeApi('/sites','staging',{site_code:'TEST03',hospital_name:'Third synthetic site',city:'Test city',state:'Test state',pi_name:'Test PI',status:'Pending Approval'},201);
+      assert.ok(newSite.id);
+      const assignment={cro_id:cro.id,siteIds:[site2.id],valid_to:'2099-12-31',reason:'Synthetic delegation test'};
+      await edgeApi('/access/users/'+cra+'/assignment','crc',assignment,403);
+      await edgeApi('/access/users/'+cra+'/assignment','staging',assignment);
+      assert.equal((await edgeApi('/sites','cra'))[0].id,site2.id);
+      await edgeApi('/participants/'+participant.id+'/profile','cra',undefined,404);
+      await edgeApi('/participants/'+participant2.id+'/profile','cra');
+      await edgeApi('/access/users/'+cra+'/assignment','staging',{...assignment,siteIds:[site.id]});
+      assert.equal((await edgeApi('/sites','cra'))[0].id,site.id);
+      const mfaFetch:typeof fetch=async()=>Response.json({id:crc,email_confirmed_at:'2026-01-01',factors:[{status:'verified'}]});
+      const mfaToken=(aal:string)=>'Bearer header.'+Buffer.from(JSON.stringify({sub:crc,aal})).toString('base64url')+'.signature';
+      assert.equal(await resolveEdgeUser(mfaToken('aal1'),mfaFetch),null);
+      assert.equal(await resolveEdgeUser(mfaToken('aal2'),mfaFetch),crc);
       await edgeApi('/access/users/'+created+'/status','staging',{status:'Suspended'});
       await edgeApi('/users','created',undefined,401);
       assert.equal(await resolveEdgeUser(undefined),null);
