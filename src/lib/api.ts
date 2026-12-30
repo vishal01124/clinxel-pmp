@@ -14,6 +14,8 @@ export function getApiUserId(): string {
   return currentUserId;
 }
 
+export class ApiError extends Error { constructor(message:string,public status:number,public details:any){super(message);} }
+
 export async function apiFetch<T>(url: string, options?: RequestInit): Promise<T> {
   if (isHostedStaging && !accessToken) throw new Error('Sign in required.');
   const res = await fetch(isHostedStaging ? CLINXEL_EDGE_URL + url : url, {
@@ -27,7 +29,7 @@ export async function apiFetch<T>(url: string, options?: RequestInit): Promise<T
   const data = await res.json().catch(() => ({}));
   if (isHostedStaging && res.status === 401) { accessToken = ''; window.dispatchEvent(new Event('clinxel-session-expired')); }
   if (!res.ok) {
-    throw new Error(data.error || `Request failed (${res.status})`);
+    throw new ApiError(data.error || `Request failed (${res.status})`,res.status,data);
   }
   return data as T;
 }

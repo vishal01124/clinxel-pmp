@@ -7,9 +7,18 @@ import { resolveEdgeUser } from '../server/middleware/auth.js';
 import { createApp } from '../server/app.js';
 import { closeDatabase, currentActorId, getDb, postgresSql, useTestDatabase, validateClinxelDatabaseUrl, withTransaction } from '../server/db/connection.js';
 import { initSchema } from '../server/db/schema.js';
+import { ELIGIBILITY_CRITERIA } from '../server/services/screeningWorkflow.js';
+import { normalizeStagingForm } from '../server/services/edcWorkflow.js';
 import { buildWorkspaceScopeSql } from '../scripts/workspace-scope.mjs';
 import { seedStagingConfiguration } from '../server/db/stagingSeed.js';
 
+test('staging form calculation and conditional fields',()=>{
+  assert.equal(normalizeStagingForm('DEMOGRAPHICS',{height_cm:170,weight_kg:68,bmi:999},'In-clinic').data.bmi,23.5);
+  assert.equal(normalizeStagingForm('DEMOGRAPHICS',{weight_kg:68,bmi:999},'In-clinic').data.bmi,undefined);
+  const normal=normalizeStagingForm('FOLLOWUP_CLINICAL',{assessment_result:'Normal',abnormal_details:'stale'},'Telephone');
+  assert.equal(normal.data.abnormal_details,undefined);
+  assert.ok(normalizeStagingForm('FOLLOWUP_CLINICAL',{assessment_result:'Abnormal'},'Telephone').missing.includes('abnormal_details'));
+});
 test('database target guard and placeholders', () => {
   assert.throws(() => validateClinxelDatabaseUrl('postgresql://postgres.evtbgljzklntydjgwqtc:[YOUR-DATABASE-PASSWORD]@aws-1-eu-west-2.pooler.supabase.com:5432/postgres'));
   assert.throws(() => validateClinxelDatabaseUrl('postgresql://postgres.wrong:dummy@aws-1-eu-west-2.pooler.supabase.com:5432/postgres'));
@@ -87,7 +96,7 @@ test('isolated PostgreSQL schema, API reads, linked write workflows and rollback
     const participant2=await api('/participants',{site_id:site2.id,initials:'YY',age:55,gender:'Male',full_name:'Synthetic second',primary_phone:'1111111111',consent_date:'2026-01-01',implantation_date:'2026-01-01'},201);
     const visit2=(await db.prepare('SELECT id FROM visits WHERE participant_record_id=?').get(participant2.id))!.id;
     const operator = '11111111-1111-4111-8111-111111111111';
-    const crc='22222222-2222-4222-8222-222222222222',cra='33333333-3333-4333-8333-333333333333',sponsor='44444444-4444-4444-8444-444444444444',created='55555555-5555-4555-8555-555555555555';
+    const pi='66666666-6666-4666-8666-666666666666',crc='22222222-2222-4222-8222-222222222222',cra='33333333-3333-4333-8333-333333333333',sponsor='44444444-4444-4444-8444-444444444444',created='55555555-5555-4555-8555-555555555555';
     process.env.SUPABASE_SERVICE_ROLE_KEY='test-only-key';
     process.env.PMP_MODE = 'edge-staging';
     process.env.CLINXEL_STAGING_OPERATOR_ID = operator;
@@ -97,7 +106,7 @@ test('isolated PostgreSQL schema, API reads, linked write workflows and rollback
       if (String(input).endsWith('/auth/v1/user')) {
         assert.equal(String(input), 'https://evtbgljzklntydjgwqtc.supabase.co/auth/v1/user');
         const token = new Headers(init?.headers).get('authorization');
-        const ids:Record<string,string>={'Bearer staging-token':operator,'Bearer crc-token':crc,'Bearer cra-token':cra,'Bearer sponsor-token':sponsor,'Bearer created-token':created};
+        const ids:Record<string,string>={'Bearer staging-token':operator,'Bearer crc-token':crc,'Bearer cra-token':cra,'Bearer sponsor-token':sponsor,'Bearer created-token':created,'Bearer pi-token':pi};
         return Response.json({id:ids[token||'']||'other-user',email_confirmed_at:'2026-01-01'});
       }
       if(String(input).endsWith('/auth/v1/admin/users')&&init?.method==='POST'){
@@ -109,9 +118,9 @@ test('isolated PostgreSQL schema, API reads, linked write workflows and rollback
     let edgeServer;
     try {
       await db.prepare("INSERT INTO users (id,username,full_name,email,role,organization,can_access_pii,permissions_json,created_at) VALUES (?,?,?,?,?,?,?,?,?)").run(operator,'edge-test','Edge Operator','edge-test@example.invalid','System Administrator','Test',0,'["create","edit"]','2026-01-01');
-      for(const [id,role] of [[crc,'Clinical Research Coordinator'],[cra,'Clinical Research Associate'],[sponsor,'Sponsor']]){
-        await db.prepare('INSERT INTO users (id,username,full_name,email,role,organization,can_access_pii,permissions_json,created_at) VALUES (?,?,?,?,?,?,?,?,?)').run(id,id,role,id+'@example.invalid',role,'Test',role==='Clinical Research Coordinator'?1:0,'[]','2026-01-01');
-        if(role!=='Sponsor')await db.prepare('INSERT INTO user_site_assignments (id,user_id,site_id,role_at_site,valid_from) VALUES (?,?,?,?,?)').run(id,id,site.id,role,'2020-01-01');
+      for(const [id,role] of [[crc,'Clinical Research Coordinator'],[cra,'Clinical Research Associate'],[sponsor,'Sponsor'],[pi,'Principal Investigator']]){
+        await db.prepare('INSERT INTO users (id,username,full_name,email,role,organization,can_access_pii,permissions_json,created_at) VALUES (?,?,?,?,?,?,?,?,?)').run(id,id,role,id+'@example.invalid',role,'Test',['Clinical Research Coordinator','Principal Investigator'].includes(role)?1:0,'[]','2026-01-01');
+        if(role!=='Sponsor')await db.prepare('INSERT INTO user_site_assignments (id,user_id,site_id,role_at_site,valid_from) VALUES (?,?,?,?,?)').run(id,id,role==='Principal Investigator'?site2.id:site.id,role,'2020-01-01');
       }
       await pg.exec('CREATE ROLE clinxel_edge_runtime NOLOGIN NOINHERIT; GRANT USAGE ON SCHEMA clinxel_pmp TO clinxel_edge_runtime;');
       for(const {tablename} of (await pg.query("SELECT tablename FROM pg_tables WHERE schemaname='clinxel_pmp'")).rows as any[]){
@@ -149,12 +158,42 @@ test('isolated PostgreSQL schema, API reads, linked write workflows and rollback
       await edgeApi('/queries/'+roleQuery.id+'/close','crc',{},403);
       await edgeApi('/queries/'+roleQuery.id+'/respond','crc',{message:'Checked synthetic value'});
       await edgeApi('/queries/'+roleQuery.id+'/close','cra',{});
+      await edgeApi('/queries/'+roleQuery.id+'/reopen','crc',{reason:'No'},403);
+      await edgeApi('/queries/'+roleQuery.id+'/reopen','cra',{reason:'Verify source again'});
+      const reopened=(await edgeApi('/queries','cra')).find((q:any)=>q.id===roleQuery.id);assert.equal(reopened.status,'Reopened');
+      await edgeApi('/queries/'+roleQuery.id+'/respond','crc',{message:'Rechecked'});
+      await edgeApi('/queries/'+roleQuery.id+'/close','cra',{});
       await edgeApi('/queries','cra',{site_id:site2.id,participant_record_id:participant2.id,description:'Forbidden'},404);
       await edgeApi('/access/users','crc',undefined,403);
       await edgeApi('/access/users','staging',{full_name:'New test CRC',email:'new-crc@example.invalid',organization:'Test',role:'Clinical Research Coordinator',siteIds:[site2.id],valid_to:'2099-12-31',password:'synthetic-password'},201);
       assert.equal((await edgeApi('/participants','created'))[0].id,participant2.id);
-      const registered=await edgeApi('/participants','created',{site_id:site2.id,initials:'XX',age:56,gender:'Male',full_name:'Test newly registered',primary_phone:'0000011111',consent_date:'2026-01-01',implantation_date:'2026-01-01'},201);
-      assert.equal((await edgeApi('/participants/'+registered.id+'/profile','created')).visits.length,8);
+      const registered=await edgeApi('/participants','created',{site_id:site2.id,initials:'XX',age:56,gender:'Male',full_name:'Test newly registered',primary_phone:'0000011111',screening_date:'2026-01-01',consent_date:'2026-01-01',implantation_date:'2026-01-01'},201);
+      const subjectPath='/participants/'+registered.id;
+      assert.equal(registered.status,'Screened');assert.equal(registered.participantId,null);
+      assert.equal((await edgeApi(subjectPath+'/profile','created')).visits.length,0);
+      await edgeApi(subjectPath+'/enroll','created',{enrolment_date:'2026-01-01'},409);
+      await edgeApi(subjectPath+'/consent','created',{icf_version:'wrong'},400);
+      await edgeApi(subjectPath+'/consent','created',{icf_version:'ICF v2.0',pis_version:'PIS v2.0',consent_language:'English',person_obtaining_consent:'Test PI',consent_date:'2026-01-01',consent_time:'10:00',signed_document_ref:'TEST-EVIDENCE',patient_signed:true,discussion_documented:true,questions_opportunity:true,risks_benefits_explained:true},201);
+      const responses=Object.fromEntries(ELIGIBILITY_CRITERIA.map(c=>[c.key,c.expected]));
+      await edgeApi(subjectPath+'/eligibility','created',{responses});
+      await edgeApi(subjectPath+'/eligibility/review','created',{decision:'Eligible',reason:'No',source_reviewed:true,consent_verified:true},403);
+      await edgeApi(subjectPath+'/eligibility/review','pi',{decision:'Eligible',reason:'Synthetic review',source_reviewed:true,consent_verified:false},409);
+      await edgeApi(subjectPath+'/eligibility/review','pi',{decision:'Eligible',reason:'Synthetic review',source_reviewed:true,consent_verified:true});
+      const enrolled=await edgeApi(subjectPath+'/enroll','created',{enrolment_date:'2026-01-01'},201);
+      assert.equal(enrolled.visitsCreated,8);
+      const profile=await edgeApi(subjectPath+'/profile','created');assert.equal(profile.visits.length,8);assert.equal(profile.consents[0].verification_status,'Verified');
+      await edgeApi(subjectPath+'/enroll','created',{enrolment_date:'2026-01-01'},409);
+      const v0=profile.visits.find((v:any)=>v.visit_number==='V0'),v1=profile.visits.find((v:any)=>v.visit_number==='V1');
+      const baseForm={status:'Submitted',visitMode:'In-clinic',actualVisitDate:'2026-01-01',expectedVersion:0,expectedVisitVersion:v0.version};
+      await edgeApi('/visits/'+v0.id+'/ecrf/DEMOGRAPHICS','created',{...baseForm,data:{height_cm:170,weight_kg:68,smoking_status:'Never',alcohol:'Never',physical_activity:'Active',bmi:999}});
+      const saved=await edgeApi('/visits/'+v0.id+'/ecrf','created');
+      assert.equal(JSON.parse(saved.forms[0].data_json).bmi,23.5);assert.equal(saved.visit.visit_status,'In Progress');
+      await edgeApi('/visits/'+v0.id+'/ecrf/DEMOGRAPHICS','created',{...baseForm,data:{height_cm:170}},409);
+      const follow={status:'Submitted',visitMode:'Telephone',actualVisitDate:'2026-02-01',expectedVersion:0,expectedVisitVersion:v1.version,data:{patient_alive:'Yes',general_wellbeing:'Stable / Asymptomatic',assessment_result:'Abnormal',hospitalization_since_last:'No',medication_changes:'Continued DAPT',new_ae_or_mace:'No'}};
+      await edgeApi('/visits/'+v1.id+'/ecrf/FOLLOWUP_CLINICAL','created',follow,400);
+      follow.data.assessment_result='Normal';
+      await edgeApi('/visits/'+v1.id+'/ecrf/FOLLOWUP_CLINICAL','created',follow);
+      const savedFollow=await edgeApi('/visits/'+v1.id+'/ecrf','created');assert.equal(savedFollow.visit.visit_status,'Completed');assert.equal(JSON.parse(savedFollow.forms[0].data_json).abnormal_details,undefined);
       await edgeApi('/access/users/'+created+'/status','staging',{status:'Suspended'});
       await edgeApi('/users','created',undefined,401);
       assert.equal(await resolveEdgeUser(undefined),null);

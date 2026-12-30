@@ -10,12 +10,17 @@ export const QueriesPage: React.FC<{ initialFilter?: NavFilter;canRespond?:boole
   const [selectedQuery, setSelectedQuery] = useState<Record<string, any> | null>(null);
   const [messages, setMessages] = useState<Array<Record<string, any>>>([]);
   const [replyText, setReplyText] = useState('');
+  const [reopenReason,setReopenReason]=useState('');
+  const [correctionReason,setCorrectionReason]=useState('');
   const [edcVisitId, setEdcVisitId] = useState<string | null>(null);
   const [err, setErr] = useState('');
   const [newQuery,setNewQuery]=useState(false), [patients,setPatients]=useState<any[]>([]), [visits,setVisits]=useState<any[]>([]), [pid,setPid]=useState(''),[vid,setVid]=useState(''),[description,setDescription]=useState('');
+  const [queryForms,setQueryForms]=useState<any[]>([]),[formCode,setFormCode]=useState(''),[fieldName,setFieldName]=useState('');
+  const chooseVisit=(id:string)=>{setVid(id);setQueryForms([]);setFormCode('');setFieldName('');if(id)apiFetch<any>('/api/visits/'+id+'/ecrf').then(r=>setQueryForms(r.forms)).catch(e=>setErr(e.message))};
+  const queryFields=()=>{try{return Object.keys(JSON.parse(queryForms.find(f=>f.form_code===formCode)?.data_json||'{}')).filter(k=>k!=='bmi')}catch{return []}};
   const beginQuery=()=>{setNewQuery(true);apiFetch<any[]>('/api/participants').then(setPatients).catch(e=>setErr(e.message))};
-  const selectPatient=(id:string)=>{setPid(id);setVid('');setVisits([]);if(id)apiFetch<any>('/api/participants/'+id+'/profile').then(p=>setVisits(p.visits)).catch(e=>setErr(e.message))};
-  const raise=async(e:React.FormEvent)=>{e.preventDefault();const p=patients.find(p=>p.id===pid);if(!p)return;try{await apiFetch('/api/queries',{method:'POST',body:JSON.stringify({site_id:p.site_id,participant_record_id:pid,visit_id:vid||null,description})});setNewQuery(false);setDescription('');load();}catch(e){setErr((e as Error).message)}};
+  const selectPatient=(id:string)=>{setPid(id);chooseVisit('');setVisits([]);if(id)apiFetch<any>('/api/participants/'+id+'/profile').then(p=>setVisits(p.visits)).catch(e=>setErr(e.message))};
+  const raise=async(e:React.FormEvent)=>{e.preventDefault();const p=patients.find(p=>p.id===pid);if(!p)return;try{await apiFetch('/api/queries',{method:'POST',body:JSON.stringify({site_id:p.site_id,participant_record_id:pid,visit_id:vid||null,form_code:formCode||null,field_name:fieldName||null,description})});setNewQuery(false);setDescription('');load();}catch(e){setErr((e as Error).message)}};
 
 
   const load = () => {
@@ -35,9 +40,9 @@ export const QueriesPage: React.FC<{ initialFilter?: NavFilter;canRespond?:boole
     try {
       await apiFetch(`/api/queries/${selectedQuery.id}/respond`, {
         method: 'POST',
-        body: JSON.stringify({ message: replyText }),
+        body: JSON.stringify({ message: replyText,correction_reason:correctionReason }),
       });
-      setReplyText('');
+      setReplyText('');setCorrectionReason('');
       openThread({...selectedQuery,status:"Answered"});
       load();
     } catch (e: unknown) {
@@ -56,6 +61,7 @@ export const QueriesPage: React.FC<{ initialFilter?: NavFilter;canRespond?:boole
     }
   };
 
+  const reopen=async(e:React.FormEvent)=>{e.preventDefault();if(!selectedQuery||!reopenReason.trim())return;try{await apiFetch('/api/queries/'+selectedQuery.id+'/reopen',{method:'POST',body:JSON.stringify({reason:reopenReason})});setReopenReason('');openThread({...selectedQuery,status:'Reopened'});load();}catch(e){setErr((e as Error).message)}};
   const filtered = queries.filter((q) => statusFilter === 'All' || q.status === statusFilter);
 
   return (
@@ -77,7 +83,7 @@ export const QueriesPage: React.FC<{ initialFilter?: NavFilter;canRespond?:boole
 
       {err && <div className="p-3 bg-rose-50 text-rose-700 rounded-lg text-xs">{err}</div>}
 
-      {newQuery&&<form onSubmit={raise} className="grid md:grid-cols-2 gap-3 bg-white border rounded-xl p-4 text-sm"><label>Participant<select required value={pid} onChange={e=>selectPatient(e.target.value)} className="block w-full border rounded p-2"><option value="">Select participant</option>{patients.map(p=><option key={p.id} value={p.id}>{p.participant_id||p.screening_id}</option>)}</select></label><label>Visit<select value={vid} onChange={e=>setVid(e.target.value)} className="block w-full border rounded p-2"><option value="">General</option>{visits.map(v=><option key={v.id} value={v.id}>{v.visit_number}</option>)}</select></label><textarea required value={description} onChange={e=>setDescription(e.target.value)} placeholder="Describe the discrepancy and exact field…" className="md:col-span-2 border rounded p-2"/><button type="button" onClick={()=>setNewQuery(false)} className="border rounded p-2">Cancel</button><button className="bg-teal-600 text-white rounded p-2">Send to site</button></form>}
+      {newQuery&&<form onSubmit={raise} className="grid md:grid-cols-2 gap-3 bg-white border rounded-xl p-4 text-sm"><label>Participant<select required value={pid} onChange={e=>selectPatient(e.target.value)} className="block w-full border rounded p-2"><option value="">Select participant</option>{patients.map(p=><option key={p.id} value={p.id}>{p.participant_id||p.screening_id}</option>)}</select></label><label>Visit<select value={vid} onChange={e=>chooseVisit(e.target.value)} className="block w-full border rounded p-2"><option value="">General</option>{visits.map(v=><option key={v.id} value={v.id}>{v.visit_number}</option>)}</select></label>{vid&&<><label>Saved eCRF (optional)<select value={formCode} onChange={e=>{setFormCode(e.target.value);setFieldName('')}} className="block w-full border rounded p-2"><option value="">General visit query</option>{queryForms.map(f=><option key={f.id} value={f.form_code}>{f.form_name}</option>)}</select></label>{formCode&&<label>Field (optional)<select value={fieldName} onChange={e=>setFieldName(e.target.value)} className="block w-full border rounded p-2"><option value="">Whole form</option>{queryFields().map(k=><option key={k}>{k}</option>)}</select></label>}</>}<textarea required value={description} onChange={e=>setDescription(e.target.value)} placeholder="Describe the discrepancy and exact field…" className="md:col-span-2 border rounded p-2"/><button type="button" onClick={()=>setNewQuery(false)} className="border rounded p-2">Cancel</button><button className="bg-teal-600 text-white rounded p-2">Send to site</button></form>}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
         <div className="lg:col-span-2 bg-white rounded-xl border border-slate-200 shadow-sm overflow-x-auto">
           <table className="w-full text-left text-xs">
@@ -125,6 +131,7 @@ export const QueriesPage: React.FC<{ initialFilter?: NavFilter;canRespond?:boole
                   <div>
                     <div className="font-mono font-bold text-sm text-navy-900">{selectedQuery.id}</div>
                     <div className="text-[11px] text-slate-500">Field: {selectedQuery.field_name || 'General'}</div>
+                    {selectedQuery.field_name&&<div className="text-xs text-slate-600">Original: {String(selectedQuery.original_value??'—')} · Current: {String(selectedQuery.current_value??'—')}</div>}
                   </div>
                   {selectedQuery.visit_id && (
                     <button
@@ -146,17 +153,19 @@ export const QueriesPage: React.FC<{ initialFilter?: NavFilter;canRespond?:boole
               </div>
 
               <div className="pt-3 border-t space-y-2">
-                {canRespond&&["Open","Assigned","Pending Site Response","Reopened"].includes(selectedQuery.status)&&<form onSubmit={handleRespond} className="flex gap-2">
+                {canRespond&&["Open","Assigned","Pending Site Response","Reopened"].includes(selectedQuery.status)&&<form onSubmit={handleRespond} className="flex flex-wrap gap-2">
                   <input
                     value={replyText}
                     onChange={(e) => setReplyText(e.target.value)}
                     placeholder="Site response / clarification..."
                     className="flex-1 text-xs border rounded-lg px-2.5 py-1.5"
                   />
+                  <input value={correctionReason} onChange={e=>setCorrectionReason(e.target.value)} placeholder="Correction reason (if applicable)" className="w-full text-xs border rounded px-2 py-1"/>
                   <button type="submit" className="px-3 py-1.5 bg-teal-600 text-white rounded-lg text-xs font-semibold flex items-center gap-1">
                     <Send className="w-3 h-3" /> Reply
                   </button>
                 </form>}
+                {canManage&&['Answered','Closed'].includes(selectedQuery.status)&&<form onSubmit={reopen} className="space-y-2"><input required value={reopenReason} onChange={e=>setReopenReason(e.target.value)} placeholder="Reason for reopening" className="w-full border rounded-lg px-3 py-2 text-xs"/><button type="submit" className="border border-teal-600 text-teal-700 rounded-lg px-3 py-2 text-xs font-semibold">Reopen query</button></form>}
                 {canManage && selectedQuery.status === 'Answered' && (
                   <button
                     onClick={() => handleClose(selectedQuery.id)}

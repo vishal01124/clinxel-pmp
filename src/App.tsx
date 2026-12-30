@@ -71,7 +71,7 @@ export function App({onSignOut}: {onSignOut?: () => void} = {}) {
         {section === 'dashboard' && (isHostedStaging&&currentUser?<WorkspaceDashboard user={currentUser} onNavigate={handleNavigate}/>:<DashboardPage onNavigate={handleNavigate} />)}
         {section==='access'&&isHostedStaging&&role==='System Administrator'&&<AccessDirectoryPage/>}
         {section === 'sites' && <SitesPage canManage={canManage} />}
-        {section === 'patients' && <PatientsPage initialFilter={filter} canEdit={canEdit} />}
+        {section === 'patients' && <PatientsPage initialFilter={filter} canEdit={canEdit} canReview={isHostedStaging&&role==='Principal Investigator'} />}
         {section === 'followups' && <FollowupsPage initialFilter={filter} canEdit={canEdit} />}
         {section === 'queries' && <QueriesPage initialFilter={filter} canRespond={canEdit} canManage={canQuery} />}
         {section === 'safety' && <SafetyPage initialFilter={filter} canEdit={canEdit} />}

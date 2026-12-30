@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { UserPlus, Search, ArrowLeft, AlertTriangle, CheckCircle2, FileText, Lock } from 'lucide-react';
-import { apiFetch } from '../lib/api';
+import { apiFetch, isHostedStaging } from '../lib/api';
 import { NavFilter } from '../types';
+import { ScreeningWorkflowPanel } from './ScreeningWorkflowPanel';
 import { EdcModal } from './EdcModal';
 
 const PROFILE_TABS = [
@@ -11,7 +12,7 @@ const PROFILE_TABS = [
   'PI Signatures', 'Audit Trail', 'Study Exit',
 ] as const;
 
-export const PatientsPage: React.FC<{ initialFilter?: NavFilter; canEdit?: boolean }> = ({ initialFilter,canEdit=true }) => {
+export const PatientsPage: React.FC<{ initialFilter?: NavFilter; canEdit?: boolean;canReview?:boolean }> = ({ initialFilter,canEdit=true,canReview=false }) => {
   const [patients, setPatients] = useState<Array<Record<string, unknown>>>([]);
   const [sites, setSites] = useState<Array<Record<string, unknown>>>([]);
   const [sitesLoading, setSitesLoading] = useState(true);
@@ -20,20 +21,21 @@ export const PatientsPage: React.FC<{ initialFilter?: NavFilter; canEdit?: boole
   const [statusFilter, setStatusFilter] = useState(initialFilter?.status || 'All');
   const [selectedId, setSelectedId] = useState<string | null>(initialFilter?.participantId || null);
   const [profile, setProfile] = useState<Record<string, any> | null>(null);
-  const [activeTab, setActiveTab] = useState<string>('Overview');
+  const [activeTab, setActiveTab] = useState<string>(initialFilter?.tab||'Overview');
   const [showRegister, setShowRegister] = useState(false);
   const [openVisitId, setOpenVisitId] = useState<string | null>(null);
   const [regForm, setRegForm] = useState({
     site_id: '',
     full_name: '',
     initials: '',
-    age: '55',
+    age: isHostedStaging?'':'55',
     gender: 'Male',
     primary_phone: '',
     preferred_language: 'English',
     hospital_id: '',
-    consent_date: new Date().toISOString().split('T')[0],
-    implantation_date: new Date().toISOString().split('T')[0],
+    consent_date: isHostedStaging?'':new Date().toISOString().split('T')[0],
+    screening_date: '',
+    implantation_date: isHostedStaging?'':new Date().toISOString().split('T')[0],
     is_provisional: false,
     confirm_not_duplicate: false,
   });
@@ -97,11 +99,12 @@ export const PatientsPage: React.FC<{ initialFilter?: NavFilter; canEdit?: boole
     try {
       const res = await apiFetch<{ id: string }>('/api/participants', {
         method: 'POST',
-        body: JSON.stringify({ ...regForm, site_id: String(selectedSite.id), status: regForm.consent_date ? 'Enrolled' : 'Screened' }),
+        body: JSON.stringify({ ...regForm, site_id: String(selectedSite.id), status: isHostedStaging?'Screened':regForm.consent_date ? 'Enrolled' : 'Screened' }),
       });
       setShowRegister(false);
       loadList();
       setSelectedId(res.id);
+      if(isHostedStaging)setActiveTab('Screening');
     } catch (e: unknown) {
       setErr(e instanceof Error ? e.message : 'Registration failed');
     }
@@ -226,7 +229,8 @@ export const PatientsPage: React.FC<{ initialFilter?: NavFilter; canEdit?: boole
             </div>
           )}
 
-          {activeTab === 'Screening' && (
+          {isHostedStaging && (activeTab==='Screening'||activeTab==='Consent') && <ScreeningWorkflowPanel key={p.id+':'+p.status+':'+String(profile.eligibility?.updated_at)+':'+String(profile.consents?.[0]?.id)+':'+String(profile.consents?.[0]?.verification_status)} profile={profile} canEdit={canEdit} canReview={canReview} onSaved={()=>{loadProfile(p.id);loadList();}}/>}
+          {!isHostedStaging && activeTab === 'Screening' && (
             <div className="space-y-3">
               <div className="font-bold text-sm text-navy-900">Protocol Eligibility Assessment</div>
               {profile.eligibility ? (
@@ -250,7 +254,7 @@ export const PatientsPage: React.FC<{ initialFilter?: NavFilter; canEdit?: boole
             </div>
           )}
 
-          {activeTab === 'Consent' && (
+          {!isHostedStaging && activeTab === 'Consent' && (
             <div className="space-y-2">
               <div className="font-bold text-sm text-navy-900">Informed Consent History</div>
               {profile.consents.map((c: any) => (
@@ -359,7 +363,7 @@ export const PatientsPage: React.FC<{ initialFilter?: NavFilter; canEdit?: boole
             </div>
           )}
 
-          {activeTab === 'Study Exit' && canEdit && (
+          {activeTab === 'Study Exit' && canEdit && (!isHostedStaging||p.participant_id) && (
             <form onSubmit={handleExit} className="max-w-lg space-y-3">
               <div className="font-bold text-sm text-navy-900">Study Exit & Disposition</div>
               <p className="text-slate-500">Confirmed exit stops routine follow-up reminders while preserving all historical EDC and audit records.</p>
@@ -407,7 +411,7 @@ export const PatientsPage: React.FC<{ initialFilter?: NavFilter; canEdit?: boole
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <h2 className="text-lg font-bold text-navy-900">Patient Registration & Unified Profile</h2>
-          <p className="text-xs text-slate-500">Enrolment automatically generates the 60-month V0–V7 schedule anchored to implantation date.</p>
+          <p className="text-xs text-slate-500">{isHostedStaging?'Screen → consent evidence → PI approval → enroll. Enrollment generates the 60-month V0–V7 schedule.':'Enrolment automatically generates the 60-month V0–V7 schedule anchored to implantation date.'}</p>
         </div>
         {canEdit&&<button
           onClick={() => setShowRegister(!showRegister)}
@@ -447,13 +451,13 @@ export const PatientsPage: React.FC<{ initialFilter?: NavFilter; canEdit?: boole
             <option value="Female">Female</option>
           </select>
           <input required placeholder="Primary Phone" value={regForm.primary_phone} onChange={(e) => setRegForm({ ...regForm, primary_phone: e.target.value })} className="border rounded-lg px-3 py-2" />
-          <div>
+          {isHostedStaging?<div><label className="text-[10px] text-slate-500">Screening date</label><input required type="date" value={regForm.screening_date} onChange={e=>setRegForm({...regForm,screening_date:e.target.value})} className="w-full border rounded-lg px-3 py-1.5"/></div>:<div>
             <label className="text-[10px] text-slate-500">Consent Date</label>
             <input type="date" value={regForm.consent_date} onChange={(e) => setRegForm({ ...regForm, consent_date: e.target.value })} className="w-full border rounded-lg px-3 py-1.5" />
-          </div>
+          </div>}
           <div>
             <label className="text-[10px] text-slate-500">Index Implantation Date (Anchor)</label>
-            <input type="date" value={regForm.implantation_date} onChange={(e) => setRegForm({ ...regForm, implantation_date: e.target.value })} className="w-full border rounded-lg px-3 py-1.5" />
+            <input required={isHostedStaging} type="date" value={regForm.implantation_date} onChange={(e) => setRegForm({ ...regForm, implantation_date: e.target.value })} className="w-full border rounded-lg px-3 py-1.5" />
           </div>
           <select value={regForm.preferred_language} onChange={(e) => setRegForm({ ...regForm, preferred_language: e.target.value })} className="border rounded-lg px-3 py-2">
             <option value="English">English</option>
@@ -466,7 +470,7 @@ export const PatientsPage: React.FC<{ initialFilter?: NavFilter; canEdit?: boole
           </label>
           <div className="flex justify-end gap-2">
             <button type="button" onClick={() => setShowRegister(false)} className="px-3 py-1.5 border rounded-lg">Cancel</button>
-            <button type="submit" disabled={sitesLoading || !selectedSite} className="px-4 py-1.5 bg-teal-600 text-white rounded-lg font-semibold disabled:opacity-50 disabled:cursor-not-allowed">Register & Generate Schedule</button>
+            <button type="submit" disabled={sitesLoading || !selectedSite} className="px-4 py-1.5 bg-teal-600 text-white rounded-lg font-semibold disabled:opacity-50 disabled:cursor-not-allowed">{isHostedStaging?"Create Screening Record":"Register & Generate Schedule"}</button>
           </div>
         </form>
       )}
@@ -485,6 +489,8 @@ export const PatientsPage: React.FC<{ initialFilter?: NavFilter; canEdit?: boole
         <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} className="text-xs bg-white border border-slate-200 rounded-lg px-3 py-2">
           <option value="All">All Statuses</option>
           <option value="Active">Active</option>
+          <option value="Eligible">PI approved / Eligible</option>
+          <option value="Screened">Screened / awaiting review</option>
           <option value="Provisionally Enrolled">Provisionally Enrolled</option>
           <option value="Screen Failure">Screen Failure</option>
           <option value="Consent Withdrawn">Consent Withdrawn</option>

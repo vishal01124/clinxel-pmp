@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { X, Save, AlertCircle, CheckCircle2, ShieldAlert } from 'lucide-react';
-import { apiFetch } from '../lib/api';
+import { apiFetch,ApiError,isHostedStaging } from '../lib/api';
 
 interface EdcModalProps {
   visitId: string;
@@ -15,12 +15,15 @@ const FORM_DEFS: Record<string, { title: string; fields: Array<{ key: string; la
     fields: [
       { key: 'patient_alive', label: 'Patient Alive Status', type: 'select', options: ['Unanswered', 'Yes', 'No - Deceased', 'Unknown'] },
       { key: 'general_wellbeing', label: 'General Well-being', type: 'select', options: ['Unanswered', 'Stable / Asymptomatic', 'Symptomatic Angina', 'Heart Failure Symptoms', 'Not Assessed'] },
+      { key: 'assessment_result', label: 'Assessment result', type:'select',options:['Unanswered','Normal','Abnormal','Unable to assess'] },
+      { key: 'abnormal_details', label: 'Abnormal assessment details (required if abnormal)',type:'text' },
       { key: 'hospitalization_since_last', label: 'Hospitalization Since Previous Contact', type: 'select', options: ['Unanswered', 'No', 'Yes', 'Unknown'] },
       { key: 'hospitalization_event_notes', label: 'Hospitalization Event / Record Notes', type: 'text' },
       { key: 'medication_changes', label: 'Medication / Antiplatelet Changes', type: 'select', options: ['Unanswered', 'Continued DAPT', 'Modified', 'Discontinued', 'Not Applicable'] },
       { key: 'physical_exam_performed', label: 'Physical Examination Performed', type: 'select', options: ['Unanswered', 'Yes', 'No', 'Not Performed (Telephone)'] },
       { key: 'ecg_performed', label: '12-Lead ECG Performed', type: 'select', options: ['Unanswered', 'Yes', 'No', 'Not Performed (Telephone)'] },
       { key: 'new_ae_or_mace', label: 'New AE / SAE / MACE / PoCE Observed', type: 'select', options: ['Unanswered', 'No', 'Yes - Requires Safety Entry'] },
+      { key: 'safety_event_notes', label: 'New safety event details / reference',type:'text' },
       { key: 'investigator_remarks', label: 'Investigator Remarks', type: 'text' },
     ],
   },
@@ -45,6 +48,27 @@ const FORM_DEFS: Record<string, { title: string; fields: Array<{ key: string; la
       { key: 'ecg_result', label: '12-Lead ECG Classification', type: 'select', options: ['Unanswered', 'Normal', 'Abnormal - Clinically Significant', 'Abnormal - Not Clinically Significant', 'Not Performed'] },
     ],
   },
+  MEDICAL_HISTORY:{title:'Medical & Cardiac History',fields:[
+    {key:'history_reviewed',label:'History source reviewed',type:'select',options:['Unanswered','Yes','Unavailable']},
+    {key:'cardiac_history',label:'Cardiac history (coded clinical summary)',type:'text'},
+    {key:'comorbidity_notes',label:'Comorbidities / prior disease history',type:'text'},
+  ]},
+  PCI_PROCEDURE:{title:'Index PCI / Procedure',fields:[
+    {key:'procedure_date',label:'Procedure date',type:'date'},
+    {key:'target_vessel',label:'Target vessel / lesion reference',type:'text'},
+    {key:'device_reference',label:'Study device / source reference',type:'text'},
+    {key:'procedure_notes',label:'Procedure notes',type:'text'},
+  ]},
+  MEDICATION_REVIEW:{title:'Medication Review',fields:[
+    {key:'medications_reviewed',label:'Medication source reviewed',type:'select',options:['Unanswered','Yes','Unavailable']},
+    {key:'antiplatelet_status',label:'Antiplatelet therapy status as documented',type:'text'},
+    {key:'medication_notes',label:'Medication details / source reference',type:'text'},
+  ]},
+  LAB_RESULTS:{title:'Laboratory Review',fields:[
+    {key:'source_reviewed',label:'Source laboratory report available',type:'select',options:['Unanswered','Yes','Not performed','Unavailable']},
+    {key:'laboratory_notes',label:'Result details and units / source reference',type:'text'},
+  ]},
+
 };
 
 export const EdcModal: React.FC<EdcModalProps> = ({ visitId, onClose, onSaved,readOnly=false }) => {
@@ -55,11 +79,12 @@ export const EdcModal: React.FC<EdcModalProps> = ({ visitId, onClose, onSaved,re
   const [activeForm, setActiveForm] = useState<string>('FOLLOWUP_CLINICAL');
   const [formData, setFormData] = useState<Record<string, string>>({});
   const [visitMode, setVisitMode] = useState('Telephone');
-  const [actualDate, setActualDate] = useState(new Date().toISOString().split('T')[0]);
+  const [actualDate, setActualDate] = useState('');
+  const [saving,setSaving]=useState(false),[conflict,setConflict]=useState<any>(null);
   const [correctionReason, setCorrectionReason] = useState('');
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; msg: string } | null>(null);
 
-  const loadData = async () => {
+  const loadData = async (preferred?:string) => {
     setLoading(true);
     try {
       const res = await apiFetch<{
@@ -71,9 +96,9 @@ export const EdcModal: React.FC<EdcModalProps> = ({ visitId, onClose, onSaved,re
       setForms(res.forms);
       setQueries(res.queries);
       setVisitMode(String(res.visit.visit_mode || (res.visit.visit_number === 'V0' ? 'In-clinic' : 'Telephone')));
-      setActualDate(String(res.visit.actual_visit_date || new Date().toISOString().split('T')[0]));
+      setActualDate(String(res.visit.actual_visit_date || (isHostedStaging?'':new Date().toISOString().split('T')[0])));
 
-      const defaultForm = res.visit.visit_number === 'V0' ? 'VITALS' : 'FOLLOWUP_CLINICAL';
+      const defaultForm = preferred|| (res.visit.visit_number === 'V0' ? 'DEMOGRAPHICS' : 'FOLLOWUP_CLINICAL');
       setActiveForm(defaultForm);
       const found = res.forms.find((f) => f.form_code === defaultForm);
       setFormData(found ? JSON.parse(String(found.data_json)) : {});
@@ -93,10 +118,13 @@ export const EdcModal: React.FC<EdcModalProps> = ({ visitId, onClose, onSaved,re
     const found = forms.find((f) => f.form_code === code);
     setFormData(found ? JSON.parse(String(found.data_json)) : {});
     setFeedback(null);
+    setConflict(null);
+    setCorrectionReason('');
   };
 
   const handleSave = async (submitStatus: 'Draft' | 'Submitted') => {
-    if(readOnly)return;
+    if(readOnly||saving||loading||!visit||conflict)return;
+    setSaving(true);
     setFeedback(null);
     const payload = { ...formData };
     if (activeForm === 'DEMOGRAPHICS' && payload.height_cm && payload.weight_kg) {
@@ -116,6 +144,8 @@ export const EdcModal: React.FC<EdcModalProps> = ({ visitId, onClose, onSaved,re
             visitMode,
             actualVisitDate: actualDate,
             correctionReason: correctionReason || undefined,
+            expectedVersion:Number(forms.find(f=>f.form_code===activeForm)?.version||0),
+            expectedVisitVersion:Number(visit.version),
           }),
         }
       );
@@ -125,14 +155,18 @@ export const EdcModal: React.FC<EdcModalProps> = ({ visitId, onClose, onSaved,re
         msg: `Saved (${res.completionPct}% complete). ${warnCount > 0 ? `${warnCount} edit-check warning/query flagged.` : 'No edit-check issues.'}`,
       });
       onSaved();
-      loadData();
+      await loadData(activeForm);
+      setCorrectionReason('');
     } catch (e: unknown) {
+      if(e instanceof ApiError&&e.status===409&&'visitVersion' in e.details)setConflict(e.details);
       setFeedback({ type: 'err', msg: e instanceof Error ? e.message : 'Validation failed' });
-    }
+    } finally {setSaving(false);}
   };
 
   const def = FORM_DEFS[activeForm];
   const existingForm = forms.find((f) => f.form_code === activeForm);
+  const displayedFields=def.fields.filter(f=>!isHostedStaging||activeForm!=='FOLLOWUP_CLINICAL'|| (f.key!=='abnormal_details'||formData.assessment_result==='Abnormal')&&(f.key!=='hospitalization_event_notes'||formData.hospitalization_since_last==='Yes')&&(f.key!=='safety_event_notes'||formData.new_ae_or_mace==='Yes - Requires Safety Entry')&&(!['physical_exam_performed','ecg_performed'].includes(f.key)||visitMode==='In-clinic'));
+  const bmi=Number(formData.height_cm)>0&&Number(formData.weight_kg)>0?(Number(formData.weight_kg)/(Number(formData.height_cm)/100)**2).toFixed(1):'—';
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center p-4">
@@ -185,10 +219,10 @@ export const EdcModal: React.FC<EdcModalProps> = ({ visitId, onClose, onSaved,re
                 </select>
               </div>
               <div>
-                <label className="block text-[11px] font-semibold text-slate-600 mb-1">Correction Reason (if editing signed)</label>
+                <label className="block text-[11px] font-semibold text-slate-600 mb-1">Correction Reason (submitted data edits)</label>
                 <input disabled={readOnly}
                   type="text"
-                  placeholder="Optional unless signed"
+                  placeholder="Required for submitted data changes"
                   value={correctionReason}
                   onChange={(e) => setCorrectionReason(e.target.value)}
                   className="w-full text-xs border border-slate-300 rounded-lg px-2.5 py-1.5 bg-white"
@@ -197,11 +231,11 @@ export const EdcModal: React.FC<EdcModalProps> = ({ visitId, onClose, onSaved,re
             </div>
 
             {/* Form Tabs */}
-            <div className="flex gap-2 border-b border-slate-200 pb-2">
-              {Object.entries(FORM_DEFS).map(([code, f]) => (
+            <div className="flex flex-wrap gap-2 border-b border-slate-200 pb-2">
+              {Object.entries(FORM_DEFS).filter(([code])=>!isHostedStaging||forms.some(f=>f.form_code===code)||(visit?.visit_number==='V0'?code!=='FOLLOWUP_CLINICAL':['FOLLOWUP_CLINICAL','VITALS','MEDICATION_REVIEW','LAB_RESULTS'].includes(code))).map(([code, f]) => (
                 <button
                   key={code}
-                  onClick={() => switchFormTab(code)}
+                  disabled={saving||Boolean(conflict)} onClick={() => switchFormTab(code)}
                   className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${
                     activeForm === code
                       ? 'bg-teal-600 text-white'
@@ -241,9 +275,11 @@ export const EdcModal: React.FC<EdcModalProps> = ({ visitId, onClose, onSaved,re
               </div>
             )}
 
+            {conflict&&<div className="bg-amber-50 border border-amber-300 p-3 rounded-lg text-xs space-y-2"><strong>Revision conflict — your changes were not saved</strong><div className="grid grid-cols-2 gap-3"><div>Your entry<pre className="whitespace-pre-wrap break-words">{JSON.stringify(formData,null,2)}</pre></div><div>Latest server version<pre className="whitespace-pre-wrap break-words">{JSON.stringify(conflict.latest?.data||{},null,2)}</pre></div></div><button className="bg-navy-900 text-white rounded px-3 py-2" onClick={()=>{setConflict(null);setFeedback(null);void loadData(activeForm);}}>Reload latest version</button></div>}
+            {activeForm==='DEMOGRAPHICS'&&<div className="p-3 rounded-lg bg-teal-50 font-semibold text-teal-800">Calculated BMI: {bmi} {bmi!=='—'?'kg/m²':''}</div>}
             {/* Dynamic Fields */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              {def.fields.map((field) => {
+              {displayedFields.map((field) => {
                 const fieldQuery = queries.find((q) => q.field_name === field.key && q.status !== 'Closed');
                 return (
                   <div key={field.key} className="bg-white border border-slate-200 rounded-xl p-3">
@@ -291,17 +327,17 @@ export const EdcModal: React.FC<EdcModalProps> = ({ visitId, onClose, onSaved,re
           </div>
           {readOnly?<span className="text-xs text-slate-600">Read-only review</span>:<div className="flex items-center gap-2">
             <button
-              onClick={() => handleSave('Draft')}
+              disabled={saving||loading||!visit||Boolean(conflict)} onClick={() => handleSave('Draft')}
               className="px-3.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-100"
             >
               Save Draft
             </button>
             <button
-              onClick={() => handleSave('Submitted')}
+              disabled={saving||loading||!visit||Boolean(conflict)} onClick={() => handleSave('Submitted')}
               className="px-4 py-1.5 rounded-lg bg-teal-600 text-white text-xs font-semibold hover:bg-teal-700 flex items-center gap-1.5 shadow-sm"
             >
               <Save className="w-3.5 h-3.5" />
-              Submit & Sync eCRF
+              {saving?'Saving…':'Submit & Sync eCRF'}
             </button>
           </div>}
         </div>
