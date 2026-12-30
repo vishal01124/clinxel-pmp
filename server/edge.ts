@@ -1,4 +1,5 @@
 // Supabase Edge-only entry, bundled by CI. Local Node demo remains unchanged.
+import { Buffer } from 'node:buffer';
 import express from 'express';
 import { apiRouter } from './routes/api.js';
 import { CLINXEL_PROJECT_REF, getDb, initializeDatabase } from './db/connection.js';
