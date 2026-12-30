@@ -4,6 +4,7 @@ import { Layout } from './components/Layout';
 import type { NavSection } from './types';
 
 const modules: Record<NavSection, { title: string; description: string }> = {
+  access: { title: 'Team & Access', description: 'Account management is available only after authenticated backend login.' },
   dashboard: { title: 'Clinical Operations Dashboard', description: 'Study recruitment, disposition, follow-up completion, data quality and safety metrics.' },
   sites: { title: 'Site Master & EC', description: 'Study sites, approvals and enrolment targets.' },
   patients: { title: 'Patients & Profile', description: 'Participant records, eligibility, eCRFs and study disposition.' },

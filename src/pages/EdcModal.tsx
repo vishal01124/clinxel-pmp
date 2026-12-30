@@ -4,6 +4,7 @@ import { apiFetch } from '../lib/api';
 
 interface EdcModalProps {
   visitId: string;
+  readOnly?: boolean;
   onClose: () => void;
   onSaved: () => void;
 }
@@ -46,7 +47,7 @@ const FORM_DEFS: Record<string, { title: string; fields: Array<{ key: string; la
   },
 };
 
-export const EdcModal: React.FC<EdcModalProps> = ({ visitId, onClose, onSaved }) => {
+export const EdcModal: React.FC<EdcModalProps> = ({ visitId, onClose, onSaved,readOnly=false }) => {
   const [loading, setLoading] = useState(true);
   const [visit, setVisit] = useState<Record<string, unknown> | null>(null);
   const [forms, setForms] = useState<Array<Record<string, unknown>>>([]);
@@ -95,6 +96,7 @@ export const EdcModal: React.FC<EdcModalProps> = ({ visitId, onClose, onSaved })
   };
 
   const handleSave = async (submitStatus: 'Draft' | 'Submitted') => {
+    if(readOnly)return;
     setFeedback(null);
     const payload = { ...formData };
     if (activeForm === 'DEMOGRAPHICS' && payload.height_cm && payload.weight_kg) {
@@ -163,7 +165,7 @@ export const EdcModal: React.FC<EdcModalProps> = ({ visitId, onClose, onSaved })
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 bg-slate-50 p-4 rounded-xl border border-slate-200">
               <div>
                 <label className="block text-[11px] font-semibold text-slate-600 mb-1">Actual Visit / Contact Date</label>
-                <input
+                <input disabled={readOnly}
                   type="date"
                   value={actualDate}
                   onChange={(e) => setActualDate(e.target.value)}
@@ -172,7 +174,7 @@ export const EdcModal: React.FC<EdcModalProps> = ({ visitId, onClose, onSaved })
               </div>
               <div>
                 <label className="block text-[11px] font-semibold text-slate-600 mb-1">Visit Mode (Table III)</label>
-                <select
+                <select disabled={readOnly}
                   value={visitMode}
                   onChange={(e) => setVisitMode(e.target.value)}
                   className="w-full text-xs border border-slate-300 rounded-lg px-2.5 py-1.5 bg-white"
@@ -184,7 +186,7 @@ export const EdcModal: React.FC<EdcModalProps> = ({ visitId, onClose, onSaved })
               </div>
               <div>
                 <label className="block text-[11px] font-semibold text-slate-600 mb-1">Correction Reason (if editing signed)</label>
-                <input
+                <input disabled={readOnly}
                   type="text"
                   placeholder="Optional unless signed"
                   value={correctionReason}
@@ -256,7 +258,7 @@ export const EdcModal: React.FC<EdcModalProps> = ({ visitId, onClose, onSaved })
                       )}
                     </div>
                     {field.type === 'select' ? (
-                      <select
+                      <select disabled={readOnly}
                         value={formData[field.key] ?? 'Unanswered'}
                         onChange={(e) => setFormData({ ...formData, [field.key]: e.target.value })}
                         className="w-full text-xs border border-slate-300 rounded-lg px-2.5 py-1.5 bg-slate-50 focus:bg-white focus:ring-2 focus:ring-teal-500"
@@ -268,7 +270,7 @@ export const EdcModal: React.FC<EdcModalProps> = ({ visitId, onClose, onSaved })
                         ))}
                       </select>
                     ) : (
-                      <input
+                      <input disabled={readOnly}
                         type={field.type}
                         value={formData[field.key] ?? ''}
                         onChange={(e) => setFormData({ ...formData, [field.key]: e.target.value })}
@@ -287,7 +289,7 @@ export const EdcModal: React.FC<EdcModalProps> = ({ visitId, onClose, onSaved })
           <div className="text-[11px] text-slate-500">
             Form Status: <span className="font-semibold text-slate-700">{String(existingForm?.status || 'New')}</span> • SDV: <span className="font-semibold">{String(existingForm?.sdv_status || 'Not reviewed')}</span>
           </div>
-          <div className="flex items-center gap-2">
+          {readOnly?<span className="text-xs text-slate-600">Read-only review</span>:<div className="flex items-center gap-2">
             <button
               onClick={() => handleSave('Draft')}
               className="px-3.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-100"
@@ -301,7 +303,7 @@ export const EdcModal: React.FC<EdcModalProps> = ({ visitId, onClose, onSaved })
               <Save className="w-3.5 h-3.5" />
               Submit & Sync eCRF
             </button>
-          </div>
+          </div>}
         </div>
       </div>
     </div>

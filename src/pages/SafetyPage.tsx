@@ -12,7 +12,7 @@ function formatCountdown(deadline?: string | null): string {
   return `${Math.floor(hrs / 24)}d remaining`;
 }
 
-export const SafetyPage: React.FC<{ initialFilter?: NavFilter }> = ({ initialFilter }) => {
+export const SafetyPage: React.FC<{ initialFilter?: NavFilter;canEdit?:boolean }> = ({ initialFilter,canEdit=true }) => {
   const [data, setData] = useState<{ events: any[]; endpoints: any[]; incidents: any[] }>({ events: [], endpoints: [], incidents: [] });
   const [tab, setTab] = useState<string>(initialFilter?.tab || 'ae');
   const [selectedIncident, setSelectedIncident] = useState<any | null>(null);
@@ -55,14 +55,14 @@ export const SafetyPage: React.FC<{ initialFilter?: NavFilter }> = ({ initialFil
           <h2 className="text-lg font-bold text-navy-900">Safety (AE/SAE), Endpoints (MACE/PoCE) & Appendix 1 Incident Reports</h2>
           <p className="text-xs text-slate-500">Tracks 24h SAE, 24h DES-associated AE, and 14-day device-related SAE regulatory timers.</p>
         </div>
-        <button onClick={() => setShowNewAe(!showNewAe)} className="px-3.5 py-2 rounded-lg bg-rose-600 text-white text-xs font-semibold hover:bg-rose-700 flex items-center gap-1.5">
+        <button disabled={!canEdit} onClick={() => setShowNewAe(!showNewAe)} className="px-3.5 py-2 rounded-lg bg-rose-600 text-white text-xs font-semibold hover:bg-rose-700 flex items-center gap-1.5">
           <Plus className="w-4 h-4" /> Report AE / SAE
         </button>
       </div>
 
       {err && <div className="p-3 bg-rose-50 text-rose-700 rounded-lg text-xs">{err}</div>}
 
-      {showNewAe && (
+      {canEdit && showNewAe && (
         <form onSubmit={handleCreateAe} className="no-print bg-white rounded-xl border border-slate-200 p-5 shadow-sm grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
           <select value={aeForm.participant_record_id} onChange={(e) => setAeForm({ ...aeForm, participant_record_id: e.target.value })} className="border rounded-lg px-3 py-2">
             {patients.map((p) => (

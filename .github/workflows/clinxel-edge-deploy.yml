@@ -1,5 +1,13 @@
 name: CLINXEL Supabase Edge Backend
 on:
+  push:
+    branches: [main]
+    paths:
+      - 'server/**'
+      - 'scripts/workspace-scope.mjs'
+      - 'scripts/apply-workspace-access.mjs'
+      - 'supabase/functions/clinxel-api/**'
+      - '.github/workflows/clinxel-edge-deploy.yml'
   workflow_dispatch:
     inputs:
       redeploy_existing:
@@ -60,7 +68,7 @@ jobs:
             fi
           done
       - name: Provision restricted CLINXEL test runtime
-        if: ${{ !inputs.redeploy_existing }}
+        if: ${{ github.event_name == 'workflow_dispatch' && !inputs.redeploy_existing }}
         env:
           CLINXEL_DATABASE_URL: ${{ secrets.CLINXEL_DATABASE_URL }}
           CLINXEL_STAGING_OPERATOR_ID: ${{ secrets.CLINXEL_STAGING_OPERATOR_ID }}
@@ -70,12 +78,18 @@ jobs:
           umask 077
           node scripts/provision-edge.mjs
       - name: Store runtime credentials only in approved project
-        if: ${{ !inputs.redeploy_existing }}
+        if: ${{ github.event_name == 'workflow_dispatch' && !inputs.redeploy_existing }}
         env:
           SUPABASE_ACCESS_TOKEN: ${{ secrets.CLINXEL_SUPABASE_ACCESS_TOKEN }}
         run: |
           supabase secrets set --project-ref evtbgljzklntydjgwqtc --env-file "$RUNNER_TEMP/clinxel-edge.env"
           rm -f "$RUNNER_TEMP/clinxel-edge.env"
+      - name: Apply blueprint role and site access policies
+        env:
+          CLINXEL_DATABASE_URL: ${{ secrets.CLINXEL_DATABASE_URL }}
+          CLINXEL_STAGING_OPERATOR_ID: ${{ secrets.CLINXEL_STAGING_OPERATOR_ID }}
+          PMP_DB_CA_FILE: ${{ runner.temp }}/clinxel-ca.crt
+        run: node scripts/apply-workspace-access.mjs
       - name: Deploy CLINXEL Edge function
         env:
           SUPABASE_ACCESS_TOKEN: ${{ secrets.CLINXEL_SUPABASE_ACCESS_TOKEN }}
@@ -83,7 +97,7 @@ jobs:
       - name: Verify live backend and reject anonymous access
         run: |
           url="https://evtbgljzklntydjgwqtc.supabase.co/functions/v1/clinxel-api"
-          curl --fail --silent --show-error --retry 5 --retry-all-errors "$url/health" | jq -e '.status == "ok" and .project == "evtbgljzklntydjgwqtc" and .mode == "staging-only"'
+          curl --fail --silent --show-error --retry 5 --retry-all-errors "$url/health" | jq -e '.status == "ok" and .project == "evtbgljzklntydjgwqtc" and .mode == "staging-only" and .workspaceAccessVersion == 1'
           curl --fail --silent --show-error "$url/config" | jq -e '.projectUrl == "https://evtbgljzklntydjgwqtc.supabase.co" and .operatorConfigured == true and .mode == "staging-only"' >/dev/null
           code=$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' "$url/api/dashboard" -H 'x-user-id: USR-01')
           test "$code" = "401"

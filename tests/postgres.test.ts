@@ -5,8 +5,9 @@ import { PGlite } from '@electric-sql/pglite';
 import { createEdgeApp } from '../server/edge.js';
 import { resolveEdgeUser } from '../server/middleware/auth.js';
 import { createApp } from '../server/app.js';
-import { closeDatabase, getDb, postgresSql, useTestDatabase, validateClinxelDatabaseUrl, withTransaction } from '../server/db/connection.js';
+import { closeDatabase, currentActorId, getDb, postgresSql, useTestDatabase, validateClinxelDatabaseUrl, withTransaction } from '../server/db/connection.js';
 import { initSchema } from '../server/db/schema.js';
+import { buildWorkspaceScopeSql } from '../scripts/workspace-scope.mjs';
 import { seedStagingConfiguration } from '../server/db/stagingSeed.js';
 
 test('database target guard and placeholders', () => {
@@ -25,15 +26,15 @@ test('isolated PostgreSQL schema, API reads, linked write workflows and rollback
     query: async (sql: string, params: unknown[]) => (await pg.query<Record<string,unknown>>(postgresSql(sql), params)).rows,
     exec: async (sql: string) => { await pg.exec(sql); },
   };
-  useTestDatabase({
-    kind: 'postgres', ...executor,
-    transaction: async fn => {
-      await pg.exec('BEGIN; SET LOCAL search_path TO clinxel_pmp, pg_catalog;');
-      try { const value = await fn(executor); await pg.exec('COMMIT'); return value; }
-      catch (e) { await pg.exec('ROLLBACK'); throw e; }
-    },
-    close: () => pg.close(),
-  });
+  let scoped=false;
+  const tx=async(fn:any)=>{
+    await pg.exec('BEGIN; SET LOCAL search_path TO clinxel_pmp, pg_catalog;');
+    try{
+      if(scoped){await pg.exec('SET LOCAL ROLE clinxel_edge_runtime');await pg.query("SELECT set_config('clinxel.actor_id',$1,true)",[currentActorId()]);}
+      const value=await fn(executor);await pg.exec('COMMIT');return value;
+    }catch(e){await pg.exec('ROLLBACK');throw e;}
+  };
+  useTestDatabase({kind:'postgres',...executor,query:async(sql,params)=>scoped?tx((e:any)=>e.query(sql,params)):executor.query(sql,params),transaction:tx,close:()=>pg.close()});
   let server: ReturnType<ReturnType<typeof createApp>['listen']> | undefined;
   try {
     await initSchema();
@@ -56,7 +57,7 @@ test('isolated PostgreSQL schema, API reads, linked write workflows and rollback
       return result;
     };
     for (const route of ['/health','/users','/study-config','/phase0/rtm','/dashboard','/sites','/participants','/followups','/queries','/safety','/devices/ifu','/monitoring','/deviations','/documents','/locks','/audit-trail','/reports/summary']) await api(route);
-    const site = await api('/sites',{site_code:'TEST01',hospital_name:'Synthetic test site',city:'Test city',state:'Test state',pi_name:'Test investigator',status:'Active'},201);
+    const site = await api('/sites',{site_code:'TEST01',hospital_name:'Synthetic test site',city:'Test city',state:'Test state',pi_name:'Test investigator',ec_approval_number:'TEST-EC-1',status:'Active'},201);
     const participant = await api('/participants',{site_id:site.id,initials:'ZZ',age:55,gender:'Male',full_name:'Synthetic participant',primary_phone:'0000000000',consent_date:'2026-01-01',implantation_date:'2026-01-01'},201);
     const visits = await db.prepare('SELECT id FROM visits WHERE participant_record_id = ? ORDER BY visit_number').all(participant.id);
     assert.equal(visits.length,8);
@@ -82,7 +83,12 @@ test('isolated PostgreSQL schema, API reads, linked write workflows and rollback
     const invalid = await fetch(base+'/participants',{headers:{'x-user-id':'does-not-exist'}});
     assert.equal(invalid.status,401);
     // Only the immutable allowlisted Supabase UUID can enter public hosted staging.
+    const site2=await api('/sites',{site_code:'TEST02',hospital_name:'Second synthetic test site',city:'Test city',state:'Test state',pi_name:'Second PI',ec_approval_number:'TEST-EC-2',status:'Active'},201);
+    const participant2=await api('/participants',{site_id:site2.id,initials:'YY',age:55,gender:'Male',full_name:'Synthetic second',primary_phone:'1111111111',consent_date:'2026-01-01',implantation_date:'2026-01-01'},201);
+    const visit2=(await db.prepare('SELECT id FROM visits WHERE participant_record_id=?').get(participant2.id))!.id;
     const operator = '11111111-1111-4111-8111-111111111111';
+    const crc='22222222-2222-4222-8222-222222222222',cra='33333333-3333-4333-8333-333333333333',sponsor='44444444-4444-4444-8444-444444444444',created='55555555-5555-4555-8555-555555555555';
+    process.env.SUPABASE_SERVICE_ROLE_KEY='test-only-key';
     process.env.PMP_MODE = 'edge-staging';
     process.env.CLINXEL_STAGING_OPERATOR_ID = operator;
     process.env.SUPABASE_ANON_KEY = 'sb_publishable_test-key';
@@ -91,7 +97,11 @@ test('isolated PostgreSQL schema, API reads, linked write workflows and rollback
       if (String(input).endsWith('/auth/v1/user')) {
         assert.equal(String(input), 'https://evtbgljzklntydjgwqtc.supabase.co/auth/v1/user');
         const token = new Headers(init?.headers).get('authorization');
-        return Response.json({id:token === 'Bearer staging-token' ? operator : 'other-user', email_confirmed_at:'2026-01-01'});
+        const ids:Record<string,string>={'Bearer staging-token':operator,'Bearer crc-token':crc,'Bearer cra-token':cra,'Bearer sponsor-token':sponsor,'Bearer created-token':created};
+        return Response.json({id:ids[token||'']||'other-user',email_confirmed_at:'2026-01-01'});
+      }
+      if(String(input).endsWith('/auth/v1/admin/users')&&init?.method==='POST'){
+        const b=JSON.parse(String(init.body));return Response.json({id:created,email:b.email,email_confirmed_at:'2026-01-01'});
       }
       return originalFetch(input,init);
     };
@@ -99,6 +109,17 @@ test('isolated PostgreSQL schema, API reads, linked write workflows and rollback
     let edgeServer;
     try {
       await db.prepare("INSERT INTO users (id,username,full_name,email,role,organization,can_access_pii,permissions_json,created_at) VALUES (?,?,?,?,?,?,?,?,?)").run(operator,'edge-test','Edge Operator','edge-test@example.invalid','System Administrator','Test',0,'["create","edit"]','2026-01-01');
+      for(const [id,role] of [[crc,'Clinical Research Coordinator'],[cra,'Clinical Research Associate'],[sponsor,'Sponsor']]){
+        await db.prepare('INSERT INTO users (id,username,full_name,email,role,organization,can_access_pii,permissions_json,created_at) VALUES (?,?,?,?,?,?,?,?,?)').run(id,id,role,id+'@example.invalid',role,'Test',role==='Clinical Research Coordinator'?1:0,'[]','2026-01-01');
+        if(role!=='Sponsor')await db.prepare('INSERT INTO user_site_assignments (id,user_id,site_id,role_at_site,valid_from) VALUES (?,?,?,?,?)').run(id,id,site.id,role,'2020-01-01');
+      }
+      await pg.exec('CREATE ROLE clinxel_edge_runtime NOLOGIN NOINHERIT; GRANT USAGE ON SCHEMA clinxel_pmp TO clinxel_edge_runtime;');
+      for(const {tablename} of (await pg.query("SELECT tablename FROM pg_tables WHERE schemaname='clinxel_pmp'")).rows as any[]){
+        await pg.exec(`GRANT SELECT ON clinxel_pmp.${tablename} TO clinxel_edge_runtime; CREATE POLICY clinxel_edge_select ON clinxel_pmp.${tablename} FOR SELECT TO clinxel_edge_runtime USING(true);`);
+        if(!['users','user_site_assignments','study_config','device_brands_ifu','rtm_items','documents','electronic_signatures'].includes(tablename)) await pg.exec(`GRANT INSERT,UPDATE ON clinxel_pmp.${tablename} TO clinxel_edge_runtime; CREATE POLICY clinxel_edge_insert ON clinxel_pmp.${tablename} FOR INSERT TO clinxel_edge_runtime WITH CHECK(true); CREATE POLICY clinxel_edge_update ON clinxel_pmp.${tablename} FOR UPDATE TO clinxel_edge_runtime USING(true) WITH CHECK(true);`);
+      }
+      await pg.exec(buildWorkspaceScopeSql());
+      scoped=true;
       edgeServer = createEdgeApp().listen(0,'127.0.0.1'); await once(edgeServer,'listening');
       const edgeBase = 'http://127.0.0.1:' + (edgeServer.address() as {port:number}).port + '/clinxel-api';
       assert.equal((await fetch(edgeBase+'/health')).status,200);
@@ -110,9 +131,37 @@ test('isolated PostgreSQL schema, API reads, linked write workflows and rollback
       assert.equal((await secure.json()).currentUser.id,operator);
       assert.equal((await fetch(edgeBase+'/api/auth/switch',{method:'POST',headers:{Authorization:'Bearer staging-token','Content-Type':'application/json'},body:JSON.stringify({userId:'USR-01'})})).status,403);
       assert.equal((await fetch(edgeBase+'/api/dashboard',{headers:{Authorization:'Bearer staging-token'}})).status,200);
+      const edgeApi=async(path:string,token:string,body?:any,expected=200)=>{
+        const r=await fetch(edgeBase+'/api'+path,{method:body?'POST':'GET',headers:{Authorization:'Bearer '+token+'-token','Content-Type':'application/json','x-user-id':operator},...(body?{body:JSON.stringify(body)}:{})});const b=await r.json();assert.equal(r.status,expected,path+' '+JSON.stringify(b));return b;
+      };
+      assert.equal((await edgeApi('/sites','crc')).length,1);
+      const own=await edgeApi('/participants','crc');assert.equal(own.length,1);assert.equal(own[0].id,participant.id);
+      await edgeApi('/participants/'+participant2.id+'/profile','crc',undefined,404);
+      await edgeApi('/visits/'+visit2+'/ecrf','crc',undefined,404);
+      await edgeApi('/visits/'+visit2+'/ecrf/VITALS','crc',{data:{}},404);
+      const reviewed=await edgeApi('/participants','cra');assert.equal(reviewed.length,1);assert.equal(reviewed[0].full_name,'[RESTRICTED]');
+      await edgeApi('/visits/'+visitId+'/ecrf/VITALS','cra',{data:{}},403);
+      await edgeApi('/participants','sponsor',undefined,403);
+      assert.equal((await edgeApi('/dashboard','sponsor')).kpis.totalSites,2);
+      await edgeApi('/reports/summary','sponsor');
+      await edgeApi('/participants','staging',{},403);
+      const roleQuery=await edgeApi('/queries','cra',{site_id:site.id,participant_record_id:participant.id,visit_id:visitId,description:'Check test value'},201);
+      await edgeApi('/queries/'+roleQuery.id+'/close','crc',{},403);
+      await edgeApi('/queries/'+roleQuery.id+'/respond','crc',{message:'Checked synthetic value'});
+      await edgeApi('/queries/'+roleQuery.id+'/close','cra',{});
+      await edgeApi('/queries','cra',{site_id:site2.id,participant_record_id:participant2.id,description:'Forbidden'},404);
+      await edgeApi('/access/users','crc',undefined,403);
+      await edgeApi('/access/users','staging',{full_name:'New test CRC',email:'new-crc@example.invalid',organization:'Test',role:'Clinical Research Coordinator',siteIds:[site2.id],valid_to:'2099-12-31',password:'synthetic-password'},201);
+      assert.equal((await edgeApi('/participants','created'))[0].id,participant2.id);
+      const registered=await edgeApi('/participants','created',{site_id:site2.id,initials:'XX',age:56,gender:'Male',full_name:'Test newly registered',primary_phone:'0000011111',consent_date:'2026-01-01',implantation_date:'2026-01-01'},201);
+      assert.equal((await edgeApi('/participants/'+registered.id+'/profile','created')).visits.length,8);
+      await edgeApi('/access/users/'+created+'/status','staging',{status:'Suspended'});
+      await edgeApi('/users','created',undefined,401);
       assert.equal(await resolveEdgeUser(undefined),null);
     } finally {
+      scoped=false;
       globalThis.fetch = originalFetch;
+      delete process.env.SUPABASE_SERVICE_ROLE_KEY;
       delete process.env.PMP_MODE; delete process.env.CLINXEL_STAGING_OPERATOR_ID; delete process.env.SUPABASE_ANON_KEY;
       if (edgeServer) await new Promise<void>(resolve=>edgeServer!.close(()=>resolve()));
     }

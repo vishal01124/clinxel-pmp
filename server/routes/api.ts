@@ -2,9 +2,11 @@ import { Router, Request, Response } from 'express';
 import crypto from 'node:crypto';
 import { getDb, logAudit } from '../db/connection.js';
 import { route } from '../middleware/route.js';
-import { attachAuthUser, requirePermission } from '../middleware/auth.js';
+import { attachAuthUser, requirePermission, AUTH_UUID } from '../middleware/auth.js';
 import { generateVisitSchedule } from '../services/visitScheduler.js';
 import { validateParticipantEditChecks, validateEcrfForm } from '../services/validationEngine.js';
+
+import { SITE_ROLES, SINGLE_SITE_ROLES, ROLE_PERMISSIONS, workspaceRole } from '../middleware/workspace.js';
 
 export const apiRouter = Router();
 apiRouter.use((req, res, next) => { void attachAuthUser(req, res, next).catch(next); });
@@ -18,8 +20,64 @@ function isSiteScopedRole(role: string): boolean {
 // ==========================================
 apiRouter.get('/users', route(async (req: Request, res: Response) => {
   const db = getDb();
-  const rows = (await db.prepare('SELECT id, username, full_name, email, role, organization, status, can_access_pii, permissions_json, delegation_valid_from, delegation_valid_to FROM users ORDER BY id').all());
-  res.json({ users: process.env.PMP_MODE === 'edge-staging' ? rows.filter(row => row.id === req.authUser!.id) : rows, currentUser: req.authUser });
+  const hosted = process.env.PMP_MODE === 'edge-staging';
+  const rows = hosted ? [req.authUser!] : await db.prepare('SELECT id, username, full_name, email, role, organization, status, can_access_pii, permissions_json, delegation_valid_from, delegation_valid_to FROM users ORDER BY id').all();
+  const assignedSiteDetails = hosted && SITE_ROLES.includes(req.authUser!.role) ? await db.prepare('SELECT id, site_code, hospital_name, pi_name, status FROM sites ORDER BY site_code').all() : [];
+  res.json({ users: rows, currentUser: {...req.authUser, assignedSiteDetails} });
+}));
+
+// Real hosted user accounts: each Auth UUID has a single private, dated workspace delegation.
+apiRouter.get('/access/users', requirePermission('manage_access'), route(async (_req, res) => {
+  const db = getDb();
+  const users = (await db.prepare('SELECT id, full_name, email, role, organization, status, delegation_valid_to FROM users ORDER BY full_name').all()).filter(u=>AUTH_UUID.test(String(u.id)));
+  const assignments = await db.prepare('SELECT user_id, site_id FROM user_site_assignments').all();
+  res.json(users.map(u=>({...u,siteIds:assignments.filter(a=>a.user_id===u.id).map(a=>a.site_id)})));
+}));
+apiRouter.post('/access/users', requirePermission('manage_access'), route(async (req,res)=>{
+  if (process.env.PMP_MODE !== 'edge-staging') return res.status(403).json({error:'Hosted test accounts only.'});
+  const db=getDb(), b=req.body;
+  const role=b.role, email=String(b.email||'').trim().toLowerCase(), name=String(b.full_name||'').trim(), organization=String(b.organization||'').trim();
+  const expiration=String(b.valid_to||''), today=new Date().toISOString().slice(0,10);
+  const siteIds: string[]=Array.isArray(b.siteIds)?[...new Set<string>(b.siteIds.map(String))]:[];
+  if (!workspaceRole(role)||role==='System Administrator'||!/^\S+@\S+\.\S+$/.test(email)||email.length>254||!name||name.length>120||!organization||organization.length>160||!/^\d{4}-\d{2}-\d{2}$/.test(expiration)||!Number.isFinite(Date.parse(expiration))||expiration<today)
+    return res.status(400).json({error:'Provide a valid name, email, organization, role and expiry date.'});
+  if ((SINGLE_SITE_ROLES.includes(role)&&siteIds.length!==1)||(SITE_ROLES.includes(role)&&!siteIds.length)||(!SITE_ROLES.includes(role)&&siteIds.length)||siteIds.length>100)
+    return res.status(400).json({error:'Assign exactly one site for CRC/PI, or one or more for CRA/Medical Monitor. Other roles are study-wide.'});
+  for (const site of siteIds) if (!await db.prepare('SELECT id FROM sites WHERE id=?').get(site)) return res.status(400).json({error:'Assigned site not found.'});
+  if (await db.prepare('SELECT id FROM users WHERE lower(email)=?').get(email)) return res.status(409).json({error:'Email already has a CLINXEL account.'});
+  const secret=process.env.SUPABASE_SERVICE_ROLE_KEY;
+  if (!secret) return res.status(503).json({error:'Server-side Auth administration unavailable.'});
+  const headers={apikey:secret,Authorization:'Bearer '+secret,'Content-Type':'application/json'};
+  const authUrl='https://evtbgljzklntydjgwqtc.supabase.co/auth/v1/admin/users';
+  let response: globalThis.Response;
+  const uid=String(b.auth_uid||'').trim();
+  if(uid) {
+    if(!AUTH_UUID.test(uid)) return res.status(400).json({error:'Invalid existing Auth UID.'});
+    response=await fetch(authUrl+'/'+uid,{headers,signal:AbortSignal.timeout(15000),redirect:'error'});
+  } else {
+    const password=String(b.password||'');
+    if(password.length<12||password.length>128) return res.status(400).json({error:'Use a unique test password of 12–128 characters.'});
+    response=await fetch(authUrl,{method:'POST',headers,body:JSON.stringify({email,password,email_confirm:true}),signal:AbortSignal.timeout(15000),redirect:'error'});
+  }
+  if(!response.ok) return res.status(409).json({error:'Auth account could not be created or linked. If it already exists, use its confirmed Auth UID.'});
+  const auth=await response.json();
+  if(!AUTH_UUID.test(String(auth.id))||String(auth.email).toLowerCase()!==email||!auth.email_confirmed_at) return res.status(409).json({error:'Confirmed Auth identity does not match this email.'});
+  const id=String(auth.id);
+  if(await db.prepare('SELECT id FROM users WHERE id=?').get(id)) return res.status(409).json({error:'Auth identity already has a workspace.'});
+  const now=new Date().toISOString();
+  await db.prepare("INSERT INTO users (id,username,full_name,email,role,organization,mfa_enabled,status,delegation_valid_from,delegation_valid_to,can_access_pii,permissions_json,created_at) VALUES (?,?,?,?,?,?,0,'Active',?,?,?,?,?)").run(id,'workspace-'+id,name,email,role,organization,today,expiration,SINGLE_SITE_ROLES.includes(role)?1:0,JSON.stringify(ROLE_PERMISSIONS[role]),now);
+  for(const site of siteIds) await db.prepare('INSERT INTO user_site_assignments (id,user_id,site_id,role_at_site,valid_from,valid_to) VALUES (?,?,?,?,?,?)').run(crypto.randomUUID(),id,site,role,today,expiration);
+  await logAudit({userId:req.authUser!.id,userName:req.authUser!.full_name,userRole:req.authUser!.role,action:'PROVISION_WORKSPACE',entityType:'user',entityId:id,newValue:role});
+  res.status(201).json({id});
+}));
+apiRouter.post('/access/users/:id/status',requirePermission('manage_access'),route(async(req,res)=>{
+  const db=getDb(),id=String(req.params.id),status=req.body.status;
+  if(!AUTH_UUID.test(id)||!['Active','Suspended'].includes(status)) return res.status(400).json({error:'Invalid account status.'});
+  const row=await db.prepare('SELECT id,role,status FROM users WHERE id=?').get(id);
+  if(!row||row.role==='System Administrator') return res.status(404).json({error:'Managed account not found.'});
+  await db.prepare('UPDATE users SET status=? WHERE id=?').run(status,id);
+  await logAudit({userId:req.authUser!.id,userName:req.authUser!.full_name,userRole:req.authUser!.role,action:'WORKSPACE_STATUS',entityType:'user',entityId:id,newValue:status});
+  res.json({ok:true});
 }));
 
 apiRouter.post('/auth/switch', route(async (req: Request, res: Response) => {
@@ -94,7 +152,7 @@ apiRouter.get('/dashboard', route(async (req: Request, res: Response) => {
     screenFailures: (await count("SELECT COUNT(*) as cnt FROM participants WHERE status = 'Screen Failure'")),
     provisionallyEnrolled: (await count("SELECT COUNT(*) as cnt FROM participants WHERE is_provisional = 1 AND status != 'Screen Failure'")),
     totalEnrolled: (await count("SELECT COUNT(*) as cnt FROM participants WHERE participant_id IS NOT NULL AND status != 'Screen Failure'")),
-    enrolmentTarget: 1500,
+    enrolmentTarget: process.env.PMP_MODE === 'edge-staging' && SITE_ROLES.includes(req.authUser!.role) ? await count('SELECT COALESCE(SUM(enrolment_target),0) AS cnt FROM sites') : 1500,
     activeParticipants: (await count("SELECT COUNT(*) as cnt FROM participants WHERE status = 'Active'")),
     withdrawnPatients: (await count("SELECT COUNT(*) as cnt FROM participants WHERE status IN ('Consent Withdrawn','Investigator-Directed Exit')")),
     lostToFollowUp: (await count("SELECT COUNT(*) as cnt FROM participants WHERE status = 'Lost to Follow-up'")),
@@ -171,7 +229,7 @@ apiRouter.get('/sites', route(async (_req: Request, res: Response) => {
 apiRouter.post('/sites', requirePermission('create'), route(async (req: Request, res: Response) => {
   const db = getDb();
   const b = req.body;
-  const id = `SITE-${Date.now().toString().slice(-4)}`;
+  const id = 'SITE-'+crypto.randomUUID();
   const now = new Date().toISOString();
   (await db.prepare(`
     INSERT INTO sites (
@@ -223,21 +281,23 @@ apiRouter.get('/participants', route(async (req: Request, res: Response) => {
     const placeholders = user.assignedSites.map(() => '?').join(',');
     sql += ` WHERE p.site_id IN (${placeholders})`;
     const rows = (await db.prepare(sql + ' ORDER BY p.created_at DESC').all(...user.assignedSites));
-    return res.json(rows);
+    return res.json(canPii ? rows : rows.map(r=>({...r,initials:'[RESTRICTED]',hospital_id:null})));
   }
 
   const rows = (await db.prepare(sql + ' ORDER BY p.created_at DESC').all());
-  res.json(rows);
+  res.json(canPii ? rows : rows.map(r=>({...r,initials:'[RESTRICTED]',hospital_id:null})));
 }));
 
 apiRouter.post('/participants', requirePermission('create'), route(async (req: Request, res: Response) => {
   const db = getDb();
   const b = req.body;
+  if (process.env.PMP_MODE==='edge-staging' && !req.authUser!.assignedSites.includes(String(b.site_id))) return res.status(404).json({error:'Assigned site not found.'});
 
   // Prevent enrolment at sites without EC approval / Active status
   const site = (await db.prepare('SELECT * FROM sites WHERE id = ?').get(b.site_id)) as Record<string, unknown> | undefined;
   if (!site) return res.status(404).json({ error: 'Site not found' });
-  if (site.status !== 'Active' && b.status === 'Enrolled') {
+  if (process.env.PMP_MODE==='edge-staging' && !String(site.ec_approval_number||'').trim()) return res.status(400).json({error:'Site requires a recorded EC approval reference.'});
+  if (site.status !== 'Active' && (b.status === 'Enrolled' || process.env.PMP_MODE==='edge-staging')) {
     return res.status(400).json({ error: `Cannot enrol at site ${site.site_code}: site status is ${site.status}.` });
   }
 
@@ -271,7 +331,7 @@ apiRouter.post('/participants', requirePermission('create'), route(async (req: R
   }
 
   const now = new Date().toISOString();
-  const id = `PAT-${Date.now().toString().slice(-6)}`;
+  const id = 'PAT-'+crypto.randomUUID();
   const seqNum = ((await db.prepare('SELECT COUNT(*) as cnt FROM participants WHERE site_id = ?').get(b.site_id)) as { cnt: number }).cnt + 1;
   const seqStr = String(seqNum).padStart(4, '0');
   const screeningId = `SCR-${site.site_code}-${seqStr}`;
@@ -289,7 +349,7 @@ apiRouter.post('/participants', requirePermission('create'), route(async (req: R
   `).run(
     id, b.site_id, screeningId, participantId, b.hospital_id || null, b.initials,
     Number(b.age), b.gender, b.preferred_language || 'English',
-    String(site.pi_name), req.authUser!.full_name, 'Rohan Mehta',
+    String(site.pi_name), req.authUser!.full_name, req.authUser!.full_name,
     b.screening_date || now.split('T')[0], b.consent_date || null,
     b.implantation_date || null, b.implantation_date || null,
     b.admission_date || null, b.discharge_date || null,
@@ -317,7 +377,7 @@ apiRouter.post('/participants', requirePermission('create'), route(async (req: R
 
   // Generate automatic V0-V7 schedule if implantation_date is provided
   if (b.implantation_date) {
-    (await generateVisitSchedule(id, b.implantation_date, 'Rohan Mehta', {
+    (await generateVisitSchedule(id, b.implantation_date, req.authUser!.full_name, {
       userId: req.authUser!.id,
       userName: req.authUser!.full_name,
       userRole: req.authUser!.role,
@@ -373,7 +433,7 @@ apiRouter.get('/participants/:id/profile', route(async (req: Request, res: Respo
   const auditTrail = (await db.prepare('SELECT * FROM audit_trail WHERE participant_id = ? OR entity_id = ? ORDER BY timestamp DESC LIMIT 100').all(id, id));
 
   res.json({
-    participant,
+    participant: canPii ? participant : {...participant,initials:'[RESTRICTED]',hospital_id:null},
     pii,
     consents,
     eligibility,
@@ -444,7 +504,7 @@ apiRouter.get('/followups', route(async (req: Request, res: Response) => {
     WHERE p.status NOT IN ('Screen Failure')
     ORDER BY v.target_date ASC
   `).all());
-  res.json(rows);
+  res.json(canPii ? rows : rows.map(r=>({...r,initials:'[RESTRICTED]'})));
 }));
 
 apiRouter.post('/followups/:visitId/calls', requirePermission('create'), route(async (req: Request, res: Response) => {
@@ -545,7 +605,7 @@ apiRouter.get('/visits/:visitId/ecrf', route(async (req: Request, res: Response)
 
   const forms = (await db.prepare('SELECT * FROM ecrf_forms WHERE visit_id = ?').all(visitId));
   const queries = (await db.prepare('SELECT * FROM queries WHERE visit_id = ? ORDER BY raised_at DESC').all(visitId));
-  res.json({ visit, forms, queries });
+  res.json({ visit: req.authUser!.can_access_pii ? visit : {...visit,initials:'[RESTRICTED]'}, forms, queries });
 }));
 
 apiRouter.post('/visits/:visitId/ecrf/:formCode', requirePermission('edit'), route(async (req: Request, res: Response) => {
@@ -680,6 +740,7 @@ apiRouter.get('/queries', route(async (_req: Request, res: Response) => {
 
 apiRouter.get('/queries/:id/messages', route(async (req: Request, res: Response) => {
   const db = getDb();
+  if (!await db.prepare('SELECT id FROM queries WHERE id=?').get(String(req.params.id))) return res.status(404).json({error:'Query not found.'});
   const msgs = (await db.prepare('SELECT * FROM query_messages WHERE query_id = ? ORDER BY created_at ASC').all(String(req.params.id)));
   res.json(msgs);
 }));
@@ -687,7 +748,11 @@ apiRouter.get('/queries/:id/messages', route(async (req: Request, res: Response)
 apiRouter.post('/queries', requirePermission('raise_query'), route(async (req: Request, res: Response) => {
   const db = getDb();
   const b = req.body;
-  const id = `QRY-${Date.now().toString().slice(-5)}`;
+  const participant=await db.prepare('SELECT id,site_id FROM participants WHERE id=?').get(b.participant_record_id);
+  if(!participant||String(participant.site_id)!==String(b.site_id)) return res.status(404).json({error:'Participant not found at selected site.'});
+  if(b.visit_id&&!await db.prepare('SELECT id FROM visits WHERE id=? AND participant_record_id=?').get(b.visit_id,b.participant_record_id)) return res.status(404).json({error:'Visit not found for participant.'});
+  if(!String(b.description||'').trim()) return res.status(400).json({error:'Query description required.'});
+  const id = 'QRY-'+crypto.randomUUID();
   const now = new Date().toISOString();
   (await db.prepare(`
     INSERT INTO queries (
@@ -721,6 +786,9 @@ apiRouter.post('/queries', requirePermission('raise_query'), route(async (req: R
 apiRouter.post('/queries/:id/respond', requirePermission('respond_query'), route(async (req: Request, res: Response) => {
   const db = getDb();
   const { message, correction_reason } = req.body;
+  const q=await db.prepare('SELECT * FROM queries WHERE id=?').get(String(req.params.id));
+  if(!q) return res.status(404).json({error:'Query not found.'});
+  if(!['Open','Assigned','Pending Site Response','Reopened'].includes(String(q.status))||!String(message||'').trim()) return res.status(409).json({error:'Only open queries can be answered; response required.'});
   const now = new Date().toISOString();
   (await db.prepare(`INSERT INTO query_messages (id, query_id, sender_name, sender_role, message, correction_reason, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`)
     .run(`QM-${Date.now()}`, String(req.params.id), req.authUser!.full_name, req.authUser!.role, message, correction_reason || null, now));
@@ -730,6 +798,7 @@ apiRouter.post('/queries/:id/respond', requirePermission('respond_query'), route
     userId: req.authUser!.id,
     userName: req.authUser!.full_name,
     userRole: req.authUser!.role,
+    siteId:String(q.site_id),participantId:String(q.participant_record_id),
     action: 'RESPOND_QUERY',
     entityType: 'query',
     entityId: String(req.params.id),
@@ -740,6 +809,9 @@ apiRouter.post('/queries/:id/respond', requirePermission('respond_query'), route
 
 apiRouter.post('/queries/:id/close', requirePermission('close_query'), route(async (req: Request, res: Response) => {
   const db = getDb();
+  const q=await db.prepare('SELECT * FROM queries WHERE id=?').get(String(req.params.id));
+  if(!q) return res.status(404).json({error:'Query not found.'});
+  if(q.status!=='Answered') return res.status(409).json({error:'An answered query is required before closure.'});
   const now = new Date().toISOString();
   (await db.prepare(`UPDATE queries SET status = 'Closed', closed_by = ?, closed_at = ? WHERE id = ?`)
     .run(req.authUser!.full_name, now, String(req.params.id)));
@@ -747,6 +819,7 @@ apiRouter.post('/queries/:id/close', requirePermission('close_query'), route(asy
     userId: req.authUser!.id,
     userName: req.authUser!.full_name,
     userRole: req.authUser!.role,
+    siteId:String(q.site_id),participantId:String(q.participant_record_id),
     action: 'CLOSE_QUERY',
     entityType: 'query',
     entityId: String(req.params.id),
@@ -786,7 +859,9 @@ apiRouter.get('/safety', route(async (_req: Request, res: Response) => {
 apiRouter.post('/safety/ae', requirePermission('create'), route(async (req: Request, res: Response) => {
   const db = getDb();
   const b = req.body;
-  const id = `AE-${Date.now().toString().slice(-5)}`;
+  if(!await db.prepare('SELECT id FROM participants WHERE id=?').get(b.participant_record_id)) return res.status(404).json({error:'Participant not found.'});
+  if(b.visit_id&&!await db.prepare('SELECT id FROM visits WHERE id=? AND participant_record_id=?').get(b.visit_id,b.participant_record_id))return res.status(404).json({error:'Visit not found for participant.'});
+  const id = 'AE-'+crypto.randomUUID();
   const now = new Date().toISOString();
   const awareMs = new Date(b.site_awareness_datetime || now).getTime();
   const deadline24h = new Date(awareMs + 24 * 3600 * 1000).toISOString();
@@ -870,6 +945,8 @@ apiRouter.post('/sdv/:visitId', requirePermission('verify_sdv'), route(async (re
   const db = getDb();
   const { sdv_status } = req.body;
   const visitId = String(req.params.visitId);
+  if(!await db.prepare('SELECT id FROM visits WHERE id=?').get(visitId)) return res.status(404).json({error:'Visit not found.'});
+  if(!['Not reviewed','Verified','Discrepancy'].includes(sdv_status)) return res.status(400).json({error:'Invalid SDV status.'});
   (await db.prepare('UPDATE visits SET sdv_status = ?, updated_at = ? WHERE id = ?')
     .run(sdv_status, new Date().toISOString(), visitId));
   (await db.prepare('UPDATE ecrf_forms SET sdv_status = ? WHERE visit_id = ?')

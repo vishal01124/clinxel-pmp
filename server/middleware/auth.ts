@@ -1,5 +1,6 @@
 import { Request, Response, NextFunction } from 'express';
 import { getDb, CLINXEL_PROJECT_REF } from '../db/connection.js';
+import { canUseRoute, isCurrentDateRange, ROLE_PERMISSIONS, SINGLE_SITE_ROLES, SITE_ROLES, workspaceRole } from './workspace.js';
 
 export interface AuthUser {
   id: string;
@@ -11,24 +12,17 @@ export interface AuthUser {
   can_access_pii: number;
   permissions: string[];
   assignedSites: string[];
+  status?: string;
 }
 
-declare global {
-  namespace Express {
-    interface Request {
-      authUser?: AuthUser;
-    }
-  }
-}
+declare global { namespace Express { interface Request { authUser?: AuthUser } } }
 
-// For public edge staging, verify the user with the exact project's Auth server
-// and require the explicitly provisioned immutable UUID. Neither browser headers,
-// email nor user-editable metadata may select roles.
+export const AUTH_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+// The Auth server verifies identity only. Role/site delegation comes exclusively from the private DB.
 export async function resolveEdgeUser(authorization: string | undefined, request: typeof fetch = fetch): Promise<string | null> {
-  const allowed = process.env.CLINXEL_STAGING_OPERATOR_ID;
   const token = authorization?.match(/^Bearer ([A-Za-z0-9._-]+)$/i)?.[1];
   const key = process.env.SUPABASE_ANON_KEY || process.env.CLINXEL_PUBLISHABLE_KEY;
-  if (!allowed || !/^[a-f0-9-]{36}$/i.test(allowed) || !token || token.length > 8192 || !key) return null;
+  if (!token || token.length > 8192 || !key) return null;
   try {
     const response = await request('https://' + CLINXEL_PROJECT_REF + '.supabase.co/auth/v1/user', {
       headers: { apikey: key, Authorization: 'Bearer ' + token },
@@ -36,56 +30,46 @@ export async function resolveEdgeUser(authorization: string | undefined, request
     });
     if (!response.ok) return null;
     const user = await response.json() as { id?: string; is_anonymous?: boolean; email_confirmed_at?: string; banned_until?: string };
-    if (user.id !== allowed || user.is_anonymous || !user.email_confirmed_at ||
+    if (!user.id || !AUTH_UUID.test(user.id) || user.is_anonymous || !user.email_confirmed_at ||
         (user.banned_until && Date.parse(user.banned_until) > Date.now())) return null;
     return user.id;
   } catch { return null; }
 }
 export async function attachAuthUser(req: Request, res: Response, next: NextFunction): Promise<void> {
   const isEdge = process.env.PMP_MODE === 'edge-staging';
-  const userId = isEdge ? await resolveEdgeUser(req.headers.authorization)
-    : (req.headers['x-user-id'] as string) || 'USR-01';
+  const userId = isEdge ? await resolveEdgeUser(req.headers.authorization) : (req.headers['x-user-id'] as string) || 'USR-01';
   if (!userId) { res.status(401).json({ error: 'Authorized CLINXEL staging login required.' }); return; }
   const db = getDb();
-  const userRow = (await db.prepare('SELECT * FROM users WHERE id = ? AND status = ?').get(userId, 'Active')) as Record<string, unknown> | undefined;
-
-  if (!userRow || (isEdge && userRow.role !== 'System Administrator')) {
-    res.status(401).json({ error: 'Invalid or suspended user session' });
-    return;
+  if (isEdge && (await db.prepare('SELECT clinxel_pmp.clinxel_workspace_version() AS version').get())?.version !== 1) { res.status(503).json({error:'Workspace access migration required.'}); return; }
+  const userRow = await db.prepare('SELECT * FROM users WHERE id = ? AND status = ?').get(userId, 'Active');
+  if (!userRow) { res.status(401).json({ error: 'Account is not provisioned or is suspended.' }); return; }
+  const role = String(userRow.role);
+  if (isEdge && (!workspaceRole(role) || !isCurrentDateRange(userRow.delegation_valid_from,userRow.delegation_valid_to) ||
+      (role === 'System Administrator' && userId !== process.env.CLINXEL_STAGING_OPERATOR_ID))) {
+    res.status(403).json({ error: 'Workspace access is not authorized.' }); return;
   }
-
-  const siteRows = (await db
-    .prepare('SELECT site_id FROM user_site_assignments WHERE user_id = ?')
-    .all(userId)) as Array<{ site_id: string }>;
-
+  // Existing demo user IDs are not Auth UUIDs and cannot enter hosted staging.
+  const siteRows = await db.prepare('SELECT site_id, role_at_site, valid_from, valid_to FROM user_site_assignments WHERE user_id = ?').all(userId);
+  const assignedSites = [...new Set(siteRows.filter(s => !isEdge || (s.role_at_site === role && isCurrentDateRange(s.valid_from,s.valid_to))).map(s=>String(s.site_id)))];
+  if (isEdge && SITE_ROLES.includes(role) && (!assignedSites.length || (SINGLE_SITE_ROLES.includes(role) && assignedSites.length !== 1))) {
+    res.status(403).json({ error: 'No valid site delegation. Contact the administrator.' }); return;
+  }
+  const permissions = isEdge && workspaceRole(role) ? ROLE_PERMISSIONS[role] : JSON.parse(String(userRow.permissions_json || '[]'));
   req.authUser = {
-    id: String(userRow.id),
-    username: String(userRow.username),
-    full_name: String(userRow.full_name),
-    email: String(userRow.email),
-    role: String(userRow.role),
-    organization: String(userRow.organization),
-    can_access_pii: Number(userRow.can_access_pii),
-    permissions: JSON.parse(String(userRow.permissions_json || '[]')),
-    assignedSites: siteRows.map((s) => s.site_id),
+    id:userId, username:String(userRow.username),full_name:String(userRow.full_name),email:String(userRow.email),
+    role,organization:String(userRow.organization),status:'Active',
+    can_access_pii: isEdge ? (SINGLE_SITE_ROLES.includes(role) && Number(userRow.can_access_pii) === 1 ? 1 : 0) : Number(userRow.can_access_pii),
+    permissions,assignedSites,
   };
-
+  if (isEdge && workspaceRole(role) && !canUseRoute(role,req.method,req.path)) {
+    res.status(403).json({error:'This action is not permitted for your assigned workspace.'}); return;
+  }
   next();
 }
-
 export function requirePermission(perm: string) {
   return (req: Request, res: Response, next: NextFunction): void => {
-    const user = req.authUser;
-    if (!user) {
-      res.status(401).json({ error: 'Authentication required' });
-      return;
-    }
-    if (!user.permissions.includes(perm)) {
-      res.status(403).json({
-        error: `Permission denied: role '${user.role}' lacks '${perm}' privilege.`,
-      });
-      return;
-    }
+    if (!req.authUser) { res.status(401).json({ error: 'Authentication required' }); return; }
+    if (!req.authUser.permissions.includes(perm)) { res.status(403).json({ error: 'Permission denied for this workspace.' }); return; }
     next();
   };
 }

@@ -3,6 +3,10 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+  workflow_run:
+    workflows: ['CLINXEL Supabase Edge Backend']
+    types: [completed]
+    branches: [main]
 permissions:
   contents: read
 concurrency:
@@ -10,6 +14,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   build:
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -22,12 +27,19 @@ jobs:
       - name: Build frontend in verified deployment mode
         run: |
           url="https://evtbgljzklntydjgwqtc.supabase.co/functions/v1/clinxel-api"
-          if curl --fail --silent --show-error --max-time 25 "$url/health" | jq -e '.status == "ok" and .project == "evtbgljzklntydjgwqtc" and .mode == "staging-only"' >/dev/null; then
-            mode=edge-staging
-          else
-            mode=pages
+          ready=false
+          for attempt in $(seq 1 30); do
+            if curl --fail --silent --show-error --max-time 10 "$url/health" | jq -e '.status == "ok" and .project == "evtbgljzklntydjgwqtc" and .mode == "staging-only" and .workspaceAccessVersion == 1' >/dev/null; then
+              ready=true
+              break
+            fi
+            sleep 10
+          done
+          if [ "$ready" != true ]; then
+            echo 'New workspace backend is not yet ready. Keep the previous Pages deployment.'
+            exit 1
           fi
-          npx --no-install vite build --mode "$mode" --base=/clinxel-pmp/
+          npx --no-install vite build --mode edge-staging --base=/clinxel-pmp/
       - name: Verify compiled asset paths and no server files
         run: |
           test -f dist/index.html

@@ -1,0 +1,35 @@
+import pg from 'pg';
+import { readFileSync } from 'node:fs';
+import { buildWorkspaceScopeSql, SITE_TABLES } from './workspace-scope.mjs';
+const ref='evtbgljzklntydjgwqtc';
+let client, stage='configuration';
+try {
+  const url=new URL(process.env.CLINXEL_DATABASE_URL || '');
+  if (!['postgres:','postgresql:'].includes(url.protocol)||url.hostname!=='aws-1-eu-west-2.pooler.supabase.com'||
+      url.username!=='postgres.'+ref||url.port!=='5432'||url.pathname!=='/postgres'||!url.password) throw Error();
+  url.search='';
+  const operator=process.env.CLINXEL_STAGING_OPERATOR_ID || '';
+  if (!/^[a-f0-9-]{36}$/i.test(operator)) throw Error();
+  const ca=readFileSync(process.env.PMP_DB_CA_FILE,'utf8');
+  stage='connect';
+  client=new pg.Client({connectionString:url.toString(),ssl:{ca,rejectUnauthorized:true},connectionTimeoutMillis:15000});
+  await client.connect();
+  await client.query('BEGIN');
+  stage='verify existing project and schema';
+  const tables=await client.query("SELECT tablename FROM pg_tables WHERE schemaname='clinxel_pmp'");
+  if(tables.rowCount!==28||!SITE_TABLES.every(t=>tables.rows.some(r=>r.tablename===t))) throw Error();
+  const admin=await client.query("SELECT id FROM clinxel_pmp.users WHERE id=$1 AND status='Active' AND role='System Administrator'",[operator]);
+  if(admin.rowCount!==1) throw Error();
+  const runtime=await client.query("SELECT rolname FROM pg_roles WHERE rolname='clinxel_edge_runtime' AND NOT rolsuper AND NOT rolbypassrls AND NOT rolcreaterole AND NOT rolcreatedb");
+  if(runtime.rowCount!==1) throw Error();
+  stage='apply workspace policies';
+  await client.query(buildWorkspaceScopeSql());
+  const policies=await client.query("SELECT count(*)::int n FROM pg_policies WHERE schemaname='clinxel_pmp' AND policyname='clinxel_workspace_scope' AND permissive='RESTRICTIVE'");
+  if(policies.rows[0].n!==SITE_TABLES.length) throw Error();
+  await client.query('COMMIT');
+  console.log('CLINXEL scoped-workspace access policies verified. Existing records retained.');
+} catch {
+  if(client) await client.query('ROLLBACK').catch(()=>{});
+  console.error('CLINXEL workspace access migration failed at '+stage+'. No credentials or records printed.');
+  process.exitCode=1;
+} finally { if(client) await client.end().catch(()=>{}); }

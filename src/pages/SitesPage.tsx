@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Building2, Plus, CheckCircle2, Clock } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 
-export const SitesPage: React.FC = () => {
+export const SitesPage: React.FC<{canManage?:boolean}> = ({canManage=true}) => {
   const [sites, setSites] = useState<Array<Record<string, unknown>>>([]);
   const [showAdd, setShowAdd] = useState(false);
   const [form, setForm] = useState({
@@ -44,7 +44,7 @@ export const SitesPage: React.FC = () => {
           <p className="text-xs text-slate-500">Enrolment is automatically blocked at sites without Active status & EC approval.</p>
         </div>
         <button
-          onClick={() => setShowAdd(!showAdd)}
+          disabled={!canManage} onClick={() => setShowAdd(!showAdd)}
           className="px-3.5 py-2 rounded-lg bg-teal-600 text-white text-xs font-semibold hover:bg-teal-700 flex items-center gap-1.5"
         >
           <Plus className="w-4 h-4" /> Register Study Site
@@ -53,7 +53,7 @@ export const SitesPage: React.FC = () => {
 
       {err && <div className="p-3 bg-rose-50 text-rose-700 rounded-lg text-xs">{err}</div>}
 
-      {showAdd && (
+      {canManage && showAdd && (
         <form onSubmit={handleCreate} className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm grid grid-cols-1 sm:grid-cols-3 gap-3">
           <input required placeholder="Site Code (e.g. S006)" value={form.site_code} onChange={(e) => setForm({ ...form, site_code: e.target.value })} className="text-xs border rounded-lg px-3 py-2" />
           <input required placeholder="Hospital Name" value={form.hospital_name} onChange={(e) => setForm({ ...form, hospital_name: e.target.value })} className="text-xs border rounded-lg px-3 py-2" />

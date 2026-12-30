@@ -61,7 +61,7 @@ export const DevicesPage: React.FC = () => {
   );
 };
 
-export const MonitoringPage: React.FC = () => {
+export const MonitoringPage: React.FC<{canVerify?:boolean;canSign?:boolean}> = ({canVerify=true,canSign=true}) => {
   const [data, setData] = useState<{ visits: any[]; pendingSdv: any[] }>({ visits: [], pendingSdv: [] });
   const [msg, setMsg] = useState('');
   const load = () => {
@@ -119,10 +119,10 @@ export const MonitoringPage: React.FC = () => {
                 <td className="px-4 py-2.5 font-semibold">{v.sdv_status}</td>
                 <td className="px-4 py-2.5 font-semibold">{v.pi_signature_status}</td>
                 <td className="px-4 py-2.5 flex gap-2">
-                  <button onClick={() => updateSdv(v.visit_id, 'Verified')} className="px-2.5 py-1 rounded bg-teal-600 text-white font-semibold flex items-center gap-1">
+                  <button disabled={!canVerify} onClick={() => updateSdv(v.visit_id, 'Verified')} className="px-2.5 py-1 rounded bg-teal-600 text-white font-semibold flex items-center gap-1">
                     <CheckCircle2 className="w-3 h-3" /> Verify SDV
                   </button>
-                  <button onClick={() => signVisit(v.visit_id)} className="px-2.5 py-1 rounded bg-navy-900 text-white font-semibold flex items-center gap-1">
+                  <button disabled={!canSign} onClick={() => signVisit(v.visit_id)} className="px-2.5 py-1 rounded bg-navy-900 text-white font-semibold flex items-center gap-1">
                     <FileSignature className="w-3 h-3" /> PI e-Sign
                   </button>
                 </td>
@@ -271,7 +271,7 @@ export const LocksPage: React.FC = () => {
   );
 };
 
-export const ReportsPage: React.FC = () => {
+export const ReportsPage: React.FC<{canExport?:boolean}> = ({canExport=true}) => {
   const [summary, setSummary] = useState<any>(null);
   useEffect(() => {
     apiFetch('/api/reports/summary').then(setSummary).catch(() => {});
@@ -289,9 +289,9 @@ export const ReportsPage: React.FC = () => {
           <h2 className="text-lg font-bold text-navy-900">Biostatistical Analysis & Regulatory Exports</h2>
           <p className="text-xs text-slate-500">Participant-level composite endpoint rates (preventing duplicate event counting).</p>
         </div>
-        <button onClick={downloadParticipants} className="px-3.5 py-2 rounded-lg bg-teal-600 text-white text-xs font-semibold flex items-center gap-1.5">
+        {canExport&&<button onClick={downloadParticipants} className="px-3.5 py-2 rounded-lg bg-teal-600 text-white text-xs font-semibold flex items-center gap-1.5">
           <Download className="w-4 h-4" /> Export Registry CSV
-        </button>
+        </button>}
       </div>
 
       {summary && (

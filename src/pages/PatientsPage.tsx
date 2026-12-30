@@ -11,7 +11,7 @@ const PROFILE_TABS = [
   'PI Signatures', 'Audit Trail', 'Study Exit',
 ] as const;
 
-export const PatientsPage: React.FC<{ initialFilter?: NavFilter }> = ({ initialFilter }) => {
+export const PatientsPage: React.FC<{ initialFilter?: NavFilter; canEdit?: boolean }> = ({ initialFilter,canEdit=true }) => {
   const [patients, setPatients] = useState<Array<Record<string, unknown>>>([]);
   const [sites, setSites] = useState<Array<Record<string, unknown>>>([]);
   const [sitesLoading, setSitesLoading] = useState(true);
@@ -359,7 +359,7 @@ export const PatientsPage: React.FC<{ initialFilter?: NavFilter }> = ({ initialF
             </div>
           )}
 
-          {activeTab === 'Study Exit' && (
+          {activeTab === 'Study Exit' && canEdit && (
             <form onSubmit={handleExit} className="max-w-lg space-y-3">
               <div className="font-bold text-sm text-navy-900">Study Exit & Disposition</div>
               <p className="text-slate-500">Confirmed exit stops routine follow-up reminders while preserving all historical EDC and audit records.</p>
@@ -393,7 +393,7 @@ export const PatientsPage: React.FC<{ initialFilter?: NavFilter }> = ({ initialF
 
         {openVisitId && (
           <EdcModal
-            visitId={openVisitId}
+            visitId={openVisitId} readOnly={!canEdit}
             onClose={() => setOpenVisitId(null)}
             onSaved={() => loadProfile(selectedId)}
           />
@@ -409,12 +409,12 @@ export const PatientsPage: React.FC<{ initialFilter?: NavFilter }> = ({ initialF
           <h2 className="text-lg font-bold text-navy-900">Patient Registration & Unified Profile</h2>
           <p className="text-xs text-slate-500">Enrolment automatically generates the 60-month V0–V7 schedule anchored to implantation date.</p>
         </div>
-        <button
+        {canEdit&&<button
           onClick={() => setShowRegister(!showRegister)}
           className="px-3.5 py-2 rounded-lg bg-teal-600 text-white text-xs font-semibold hover:bg-teal-700 flex items-center gap-1.5"
         >
           <UserPlus className="w-4 h-4" /> Register / Screen Patient
-        </button>
+        </button>}
       </div>
 
       {err && (
@@ -424,7 +424,7 @@ export const PatientsPage: React.FC<{ initialFilter?: NavFilter }> = ({ initialF
         </div>
       )}
 
-      {showRegister && (
+      {canEdit && showRegister && (
         <form onSubmit={handleRegister} className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
           <div className="space-y-1">
             <label htmlFor="register-study-site" className="text-[10px] text-slate-500">Study Site</label>

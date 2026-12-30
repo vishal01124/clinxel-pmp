@@ -17,6 +17,7 @@ import {
   ShieldCheck,
   ChevronRight,
 } from 'lucide-react';
+import { ROLE_NAV, ROLE_LABEL } from '../lib/workspace';
 import { NavSection, UserAccount } from '../types';
 
 interface LayoutProps {
@@ -39,6 +40,7 @@ const NAV_GROUPS: Array<{
     label: 'Command Center',
     items: [
       { id: 'dashboard', title: 'Live Dashboard', icon: LayoutDashboard },
+      { id: 'access', title: 'Team & Access', icon: ShieldCheck },
       { id: 'sites', title: 'Site Master & EC', icon: Building2 },
     ],
   },
@@ -112,8 +114,9 @@ export const Layout: React.FC<LayoutProps> = ({
           </div>
         </div>
 
+        {hostedStaging&&currentUser&&<div className="px-5 py-3 border-b border-navy-800 text-xs"><div className="font-bold text-white">{ROLE_LABEL[currentUser.role]||currentUser.role}</div><div className="text-slate-300 mt-1">{currentUser.full_name}</div>{currentUser.assignedSiteDetails?.map(s=><div key={s.id} className="text-teal-300 mt-2">{s.site_code} · {s.hospital_name}<br/>PI: {s.pi_name}</div>)}</div>}
         <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-5">
-          {NAV_GROUPS.map((group) => (
+          {NAV_GROUPS.map(group=>({...group,items:group.items.filter(i=>hostedStaging?(ROLE_NAV[currentUser?.role||'']||[]).includes(i.id):i.id!=='access')})).filter(group=>group.items.length).map((group) => (
             <div key={group.label}>
               <div className="px-2.5 mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
                 {group.label}

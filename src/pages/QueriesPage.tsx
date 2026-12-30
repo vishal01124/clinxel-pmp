@@ -4,7 +4,7 @@ import { apiFetch } from '../lib/api';
 import { NavFilter } from '../types';
 import { EdcModal } from './EdcModal';
 
-export const QueriesPage: React.FC<{ initialFilter?: NavFilter }> = ({ initialFilter }) => {
+export const QueriesPage: React.FC<{ initialFilter?: NavFilter;canRespond?:boolean;canManage?:boolean }> = ({ initialFilter,canRespond=true,canManage=true }) => {
   const [queries, setQueries] = useState<Array<Record<string, any>>>([]);
   const [statusFilter, setStatusFilter] = useState(initialFilter?.status || 'All');
   const [selectedQuery, setSelectedQuery] = useState<Record<string, any> | null>(null);
@@ -12,6 +12,11 @@ export const QueriesPage: React.FC<{ initialFilter?: NavFilter }> = ({ initialFi
   const [replyText, setReplyText] = useState('');
   const [edcVisitId, setEdcVisitId] = useState<string | null>(null);
   const [err, setErr] = useState('');
+  const [newQuery,setNewQuery]=useState(false), [patients,setPatients]=useState<any[]>([]), [visits,setVisits]=useState<any[]>([]), [pid,setPid]=useState(''),[vid,setVid]=useState(''),[description,setDescription]=useState('');
+  const beginQuery=()=>{setNewQuery(true);apiFetch<any[]>('/api/participants').then(setPatients).catch(e=>setErr(e.message))};
+  const selectPatient=(id:string)=>{setPid(id);setVid('');setVisits([]);if(id)apiFetch<any>('/api/participants/'+id+'/profile').then(p=>setVisits(p.visits)).catch(e=>setErr(e.message))};
+  const raise=async(e:React.FormEvent)=>{e.preventDefault();const p=patients.find(p=>p.id===pid);if(!p)return;try{await apiFetch('/api/queries',{method:'POST',body:JSON.stringify({site_id:p.site_id,participant_record_id:pid,visit_id:vid||null,description})});setNewQuery(false);setDescription('');load();}catch(e){setErr((e as Error).message)}};
+
 
   const load = () => {
     apiFetch<Array<Record<string, any>>>('/api/queries').then(setQueries).catch((e) => setErr(e.message));
@@ -33,7 +38,7 @@ export const QueriesPage: React.FC<{ initialFilter?: NavFilter }> = ({ initialFi
         body: JSON.stringify({ message: replyText }),
       });
       setReplyText('');
-      openThread(selectedQuery);
+      openThread({...selectedQuery,status:"Answered"});
       load();
     } catch (e: unknown) {
       setErr(e instanceof Error ? e.message : 'Failed to respond');
@@ -60,6 +65,7 @@ export const QueriesPage: React.FC<{ initialFilter?: NavFilter }> = ({ initialFi
           <h2 className="text-lg font-bold text-navy-900">Clinical Data Query Management</h2>
           <p className="text-xs text-slate-500">Click any query to view threaded conversation or jump directly to the Visit eCRF field.</p>
         </div>
+        {canManage&&<button onClick={beginQuery} className="bg-teal-600 text-white rounded-lg text-xs font-semibold px-3 py-2">Raise query</button>}
         <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} className="text-xs bg-white border border-slate-200 rounded-lg px-3 py-2">
           <option value="All">All Statuses</option>
           <option value="Open">Open</option>
@@ -71,6 +77,7 @@ export const QueriesPage: React.FC<{ initialFilter?: NavFilter }> = ({ initialFi
 
       {err && <div className="p-3 bg-rose-50 text-rose-700 rounded-lg text-xs">{err}</div>}
 
+      {newQuery&&<form onSubmit={raise} className="grid md:grid-cols-2 gap-3 bg-white border rounded-xl p-4 text-sm"><label>Participant<select required value={pid} onChange={e=>selectPatient(e.target.value)} className="block w-full border rounded p-2"><option value="">Select participant</option>{patients.map(p=><option key={p.id} value={p.id}>{p.participant_id||p.screening_id}</option>)}</select></label><label>Visit<select value={vid} onChange={e=>setVid(e.target.value)} className="block w-full border rounded p-2"><option value="">General</option>{visits.map(v=><option key={v.id} value={v.id}>{v.visit_number}</option>)}</select></label><textarea required value={description} onChange={e=>setDescription(e.target.value)} placeholder="Describe the discrepancy and exact field…" className="md:col-span-2 border rounded p-2"/><button type="button" onClick={()=>setNewQuery(false)} className="border rounded p-2">Cancel</button><button className="bg-teal-600 text-white rounded p-2">Send to site</button></form>}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
         <div className="lg:col-span-2 bg-white rounded-xl border border-slate-200 shadow-sm overflow-x-auto">
           <table className="w-full text-left text-xs">
@@ -139,7 +146,7 @@ export const QueriesPage: React.FC<{ initialFilter?: NavFilter }> = ({ initialFi
               </div>
 
               <div className="pt-3 border-t space-y-2">
-                <form onSubmit={handleRespond} className="flex gap-2">
+                {canRespond&&["Open","Assigned","Pending Site Response","Reopened"].includes(selectedQuery.status)&&<form onSubmit={handleRespond} className="flex gap-2">
                   <input
                     value={replyText}
                     onChange={(e) => setReplyText(e.target.value)}
@@ -149,8 +156,8 @@ export const QueriesPage: React.FC<{ initialFilter?: NavFilter }> = ({ initialFi
                   <button type="submit" className="px-3 py-1.5 bg-teal-600 text-white rounded-lg text-xs font-semibold flex items-center gap-1">
                     <Send className="w-3 h-3" /> Reply
                   </button>
-                </form>
-                {selectedQuery.status !== 'Closed' && (
+                </form>}
+                {canManage && selectedQuery.status === 'Answered' && (
                   <button
                     onClick={() => handleClose(selectedQuery.id)}
                     className="w-full py-1.5 rounded-lg bg-navy-900 text-white text-xs font-semibold flex items-center justify-center gap-1"
@@ -169,7 +176,7 @@ export const QueriesPage: React.FC<{ initialFilter?: NavFilter }> = ({ initialFi
         </div>
       </div>
 
-      {edcVisitId && <EdcModal visitId={edcVisitId} onClose={() => setEdcVisitId(null)} onSaved={load} />}
+      {edcVisitId && <EdcModal visitId={edcVisitId} readOnly={!canRespond} onClose={() => setEdcVisitId(null)} onSaved={load} />}
     </div>
   );
 };

@@ -16,7 +16,7 @@ const TABS = [
   { id: 'completed', label: 'Completed' },
 ];
 
-export const FollowupsPage: React.FC<{ initialFilter?: NavFilter }> = ({ initialFilter }) => {
+export const FollowupsPage: React.FC<{ initialFilter?: NavFilter; canEdit?: boolean }> = ({ initialFilter,canEdit=true }) => {
   const [visits, setVisits] = useState<Array<Record<string, any>>>([]);
   const [tab, setTab] = useState(initialFilter?.tab || 'all');
   const [viewMode, setViewMode] = useState<'list' | 'calendar'>('list');
@@ -149,15 +149,15 @@ export const FollowupsPage: React.FC<{ initialFilter?: NavFilter }> = ({ initial
                           onClick={() => setEdcVisitId(v.id)}
                           className="px-2.5 py-1 rounded bg-teal-600 text-white font-semibold hover:bg-teal-700 flex items-center gap-1"
                         >
-                          <Play className="w-3 h-3" /> Start Follow-up
+                          <Play className="w-3 h-3" /> {canEdit?"Start Follow-up":"Review eCRF"}
                         </button>
                         <button
-                          onClick={() => setCallVisit(v)}
+                          disabled={!canEdit} onClick={() => setCallVisit(v)}
                           className="px-2.5 py-1 rounded border border-slate-300 bg-white text-slate-700 font-semibold hover:bg-slate-100 flex items-center gap-1"
                         >
                           <PhoneCall className="w-3 h-3" /> Log Call
                         </button>
-                        {v.visit_status !== 'Completed' && v.visit_status !== 'Missed' && (
+                        {canEdit && v.visit_status !== 'Completed' && v.visit_status !== 'Missed' && (
                           <button
                             onClick={() => handleMarkMissed(v.id)}
                             title="Mark Missed"
@@ -222,7 +222,7 @@ export const FollowupsPage: React.FC<{ initialFilter?: NavFilter }> = ({ initial
 
       {edcVisitId && (
         <EdcModal
-          visitId={edcVisitId}
+          visitId={edcVisitId} readOnly={!canEdit}
           onClose={() => setEdcVisitId(null)}
           onSaved={load}
         />

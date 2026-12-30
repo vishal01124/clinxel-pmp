@@ -1,5 +1,7 @@
 export interface UserAccount {
   id: string;
+  assignedSites?: string[];
+  assignedSiteDetails?: {id:string;site_code:string;hospital_name:string;pi_name:string;status:string}[];
   username: string;
   full_name: string;
   email: string;
@@ -14,6 +16,7 @@ export interface UserAccount {
 
 export type NavSection =
   | 'dashboard'
+  | 'access'
   | 'sites'
   | 'patients'
   | 'followups'

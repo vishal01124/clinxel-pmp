@@ -12,6 +12,9 @@ type Row = Record<string, unknown>;
 type Executor = { query(sql: string, values: unknown[]): Promise<Row[]>; exec(sql: string): Promise<void> };
 type Backend = Executor & { kind: 'sqlite' | 'postgres'; transaction<T>(fn: (executor: Executor) => Promise<T>): Promise<T>; close(): Promise<void> };
 const context = new AsyncLocalStorage<Executor>();
+const actorContext = new AsyncLocalStorage<string>();
+export function withActor<T>(id: string, fn: () => T): T { return actorContext.run(id, fn); }
+export function currentActorId(): string { return actorContext.getStore() || ''; }
 let backend: Backend | undefined;
 let pool: pg.Pool | undefined;
 
@@ -74,6 +77,7 @@ function postgresBackend(uri: string): Backend {
     try {
       if (transaction) await client.query('BEGIN');
       await client.query((transaction ? 'SET LOCAL' : 'SET') + ' search_path TO clinxel_pmp, pg_catalog');
+      if (edgeRuntime) await client.query("SELECT set_config('clinxel.actor_id', $1, true)", [currentActorId()]);
       const result = await fn(executor(client));
       if (transaction) await client.query('COMMIT');
       return result;
