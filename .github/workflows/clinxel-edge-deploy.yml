@@ -24,9 +24,9 @@ jobs:
         run: |
           npx --no-install esbuild server/edge.ts --bundle --platform=node --format=esm --packages=external --outfile=supabase/functions/clinxel-api/backend.mjs
           test -s supabase/functions/clinxel-api/backend.mjs
-      - uses: supabase/setup-cli@v1
+      - uses: supabase/setup-cli@v3
         with:
-          version: latest
+          version: 2.84.2
       - name: Prepare official Supabase certificate
         run: |
           curl --fail --show-error --silent --location --proto '=https' --tlsv1.2 --retry 3 https://supabase-downloads.s3-ap-southeast-1.amazonaws.com/prod/ssl/prod-ca-2021.crt -o "$RUNNER_TEMP/clinxel-ca.crt"
