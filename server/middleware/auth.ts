@@ -14,6 +14,7 @@ export interface AuthUser {
   permissions: string[];
   assignedSites: string[];
   status?: string;
+  cro_id?: string|null;
   passwordChangeRequired?: boolean;
 }
 
@@ -87,7 +88,7 @@ export async function attachAuthUser(req: Request, res: Response, next: NextFunc
   const permissions = isEdge && workspaceRole(role) ? ROLE_PERMISSIONS[role] : JSON.parse(String(userRow.permissions_json || '[]'));
   req.authUser = {
     id:userId, username:String(userRow.username),full_name:String(userRow.full_name),email:String(userRow.email),
-    role,organization:String(userRow.organization),status:'Active',
+    role,organization:String(userRow.organization),status:'Active',cro_id:userRow.cro_id?String(userRow.cro_id):null,
     can_access_pii: isEdge ? (SINGLE_SITE_ROLES.includes(role) && Number(userRow.can_access_pii) === 1 ? 1 : 0) : Number(userRow.can_access_pii),
     permissions,assignedSites,passwordChangeRequired:identity?.passwordChangeRequired||false,
   };

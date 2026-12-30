@@ -6,11 +6,12 @@ export const ROLES = [
 ] as const;
 export type WorkspaceRole = typeof ROLES[number];
 export const SITE_ROLES = ['Clinical Research Coordinator','Principal Investigator','Clinical Research Associate','Medical Monitor'];
+export const CRO_ROLES=['CRO Project Manager','Clinical Research Associate','Data Manager','QA Officer','Medical Monitor','Finance Officer'];
 export const SINGLE_SITE_ROLES = ['Clinical Research Coordinator','Principal Investigator'];
 export const ROLE_PERMISSIONS: Record<WorkspaceRole,string[]> = {
   'System Administrator': ['manage_access','manage_sites','create'],
   'Sponsor': [],
-  'CRO Project Manager': ['manage_sites','create'],
+  'CRO Project Manager': [],
   'Clinical Research Associate': ['raise_query','close_query','verify_sdv'],
   'Principal Investigator': ['review','record_eligibility','edit','respond_query'],
   'Clinical Research Coordinator': ['create','edit','respond_query','record_eligibility'],
@@ -37,9 +38,9 @@ const reads: Record<WorkspaceRole,string[]> = {
   'Finance Officer': [],
 };
 const writes: Record<WorkspaceRole,string[]> = {
-  'System Administrator': ['/sites','/access/users','/access/users/[^/]+/status','/access/users/[^/]+/password','/access/users/[^/]+/assignment','/access/cros'],
+  'System Administrator': ['/sites','/access/users','/access/users/[^/]+/status','/access/users/[^/]+/password','/access/users/[^/]+/assignment','/access/cros','/access/cros/[^/]+/sites'],
   'Sponsor': [],
-  'CRO Project Manager': ['/sites'],
+  'CRO Project Manager': [],
   'Clinical Research Associate': ['/queries','/queries/[^/]+/close','/queries/[^/]+/reopen','/sdv/[^/]+','/sdv/[^/]+/field'],
   'Principal Investigator': ['/participants/[^/]+/eligibility','/participants/[^/]+/eligibility/review','/visits/[^/]+/ecrf/[^/]+','/queries/[^/]+/respond'],
   'Clinical Research Coordinator': ['/participants','/participants/[^/]+/consent','/participants/[^/]+/eligibility','/participants/[^/]+/enroll','/participants/[^/]+/exit','/followups/[^/]+/calls','/followups/[^/]+/miss','/visits/[^/]+/ecrf/[^/]+','/queries/[^/]+/respond','/safety/ae'],

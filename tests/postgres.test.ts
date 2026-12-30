@@ -152,7 +152,7 @@ test('isolated PostgreSQL schema, API reads, linked write workflows and rollback
       scoped=true;
       edgeServer = createEdgeApp().listen(0,'127.0.0.1'); await once(edgeServer,'listening');
       const edgeBase = 'http://127.0.0.1:' + (edgeServer.address() as {port:number}).port + '/clinxel-api';
-      const health=await fetch(edgeBase+'/health');assert.equal(health.status,200);const healthBody=await health.json();assert.equal(healthBody.performanceVersion,1);assert.equal(healthBody.clinicalWorkflowVersion,5);assert.equal(healthBody.portalWorkflowVersion,2);assert.equal(healthBody.enterpriseVersion,1);
+      const health=await fetch(edgeBase+'/health');assert.equal(health.status,200);const healthBody=await health.json();assert.equal(healthBody.performanceVersion,1);assert.equal(healthBody.clinicalWorkflowVersion,5);assert.equal(healthBody.portalWorkflowVersion,2);assert.equal(healthBody.enterpriseVersion,2);
       assert.equal((await fetch(edgeBase+'/api/users',{headers:{'x-user-id':'USR-01'}})).status,401);
       assert.equal((await fetch(edgeBase+'/api/users',{headers:{Authorization:'Bearer other-token'}})).status,401);
       assert.equal((await fetch(edgeBase+'/api/users',{headers:{Authorization:'Bearer staging-token',Origin:'https://example.org'}})).status,403);
@@ -164,6 +164,11 @@ test('isolated PostgreSQL schema, API reads, linked write workflows and rollback
       const edgeApi=async(path:string,token:string,body?:any,expected=200)=>{
         const resolved=token==='created'?createdLogin:token;const r=await fetch(edgeBase+'/api'+path,{method:body?'POST':'GET',headers:{Authorization:'Bearer '+(resolved.startsWith('jwt:')?resolved.slice(4):resolved+'-token'),'Content-Type':'application/json','x-user-id':operator},...(body?{body:JSON.stringify(body)}:{})});const b=await r.json();assert.equal(r.status,expected,path+' '+JSON.stringify(b));return b;
       };
+
+      assert.equal((await edgeApi('/sites','dm')).length,0,'Ungrouped central staff must never inherit study-wide data');
+      const mainCro=await edgeApi('/access/cros','staging',{code:'MAIN-TEST',name:'Synthetic main CRO'},201);
+      await edgeApi('/access/cros/'+mainCro.id+'/sites','staging',{siteIds:[site.id,site2.id],reason:'Synthetic full study delegation'});
+      for(const member of [pm,dm,qa,finance])await edgeApi('/access/users/'+member+'/assignment','staging',{cro_id:mainCro.id,siteIds:[],valid_to:'2099-12-31',reason:'Synthetic central team delegation'});
       assert.equal((await edgeApi('/sites','crc')).length,1);
       const own=await edgeApi('/participants','crc');assert.equal(own.length,1);assert.equal(own[0].id,participant.id);
       await edgeApi('/participants/'+participant2.id+'/profile','crc',undefined,404);
@@ -362,9 +367,22 @@ test('isolated PostgreSQL schema, API reads, linked write workflows and rollback
       await edgeApi('/management/'+task.id+'/transition','crc',{action:'Submit',revision:1,reason:'Cross-site'},404);
       await edgeApi('/management/'+task.id+'/transition','created',{action:'Submit',revision:1,reason:'Done'});
       await edgeApi('/management/'+task.id+'/transition','pm',{action:'Approve',revision:2,reason:'Creator cannot self approve'},403);
+      const testEvidence={kind:'validation',title:'Synthetic CRC verification evidence',site_id:site2.id,payload:{testCase:'CRC_LOGIN',result:'Pass',expected:'Assigned site displayed',actual:'Test account displayed assigned site',reference:'SYNTHETIC-EVIDENCE-01'}};
+      await edgeApi('/management','crc',testEvidence,400);
+      const uat=await edgeApi('/management','created',testEvidence,201);
+      await edgeApi('/management/'+uat.id+'/transition','created',{action:'Submit',revision:1,reason:'Synthetic evidence attached'});
+      await edgeApi('/management/'+uat.id+'/transition','crc',{action:'Approve',revision:2,reason:'Cross-site forbidden'},404);
+      await edgeApi('/management/'+uat.id+'/transition','created',{action:'Approve',revision:2,reason:'Self approval forbidden'},403);
+      await edgeApi('/management/'+uat.id+'/transition','staging',{action:'Approve',revision:2,reason:'Independent synthetic evidence review'});
+      const blocked=await edgeApi('/management','qa',{...testEvidence,title:'Synthetic blocked case',payload:{...testEvidence.payload,testCase:'BACKUP_RESTORE',result:'Blocked',reference:'SYNTHETIC-EVIDENCE-02'}},201);
+      await edgeApi('/management/'+blocked.id+'/transition','qa',{action:'Submit',revision:1,reason:'Blocked test'});
+      await edgeApi('/management/'+blocked.id+'/transition','staging',{action:'Approve',revision:2,reason:'Cannot accept blocked result'},409);
+      await edgeApi('/management/'+blocked.id+'/transition','staging',{action:'Return',revision:2,reason:'Needs remediation'});
       const template=await edgeApi('/management','dm',{kind:'crf',title:'Synthetic custom CRF',payload:{definition:{title:'Test CRF',source:'Test section',visits:['V1'],fields:[{key:'test_value',label:'Test value',type:'number',required:true}]}}},201);
       await edgeApi('/management/'+template.id+'/transition','dm',{action:'Submit',revision:1,reason:'Review template'});
       await edgeApi('/management/'+template.id+'/transition','qa',{action:'Approve',revision:2,reason:'QA test review'});
+      assert.equal((await edgeApi('/management','staging')).records.find((x:any)=>x.id===template.id).status,'QA Reviewed');
+      await edgeApi('/management/'+template.id+'/transition','staging',{action:'Approve',revision:3,reason:'Sponsor publication approval'});
       const customCode='CUSTOM_'+template.id.replaceAll('-','');
       assert.ok((await edgeApi('/visits/'+v1.id+'/ecrf','created')).definitions[customCode]);
       await edgeApi('/visits/'+v1.id+'/ecrf/'+customCode,'created',{...follow,expectedVisitVersion:savedFollow.visit.version,data:{test_value:-2}},400);
@@ -392,7 +410,10 @@ test('isolated PostgreSQL schema, API reads, linked write workflows and rollback
 
       const lock=await edgeApi('/management','dm',{kind:'lock',title:'Test lock request',payload:{action:'Lock',description:'Readiness check'}},201);
       await edgeApi('/management/'+lock.id+'/transition','dm',{action:'Submit',revision:1,reason:'Test request'});
-      await edgeApi('/management/'+lock.id+'/transition','qa',{action:'Approve',revision:2,reason:'Should not lock unfinished study'},409);
+      await edgeApi('/management/'+lock.id+'/transition','staging',{action:'Approve',revision:2,reason:'QA review must occur first'},403);
+      await edgeApi('/management/'+lock.id+'/transition','qa',{action:'Approve',revision:2,reason:'CRO QA recommends review'});
+      assert.equal((await edgeApi('/management','staging')).control,'Open');
+      await edgeApi('/management/'+lock.id+'/transition','staging',{action:'Approve',revision:3,reason:'Should not lock unfinished study'},409);
       assert.equal((await edgeApi('/management','sponsor')).control,'Open');
       // Simulated locked state in the isolated database: never touch live study data.
       scoped=false;await pg.exec("UPDATE management_records SET status='Locked' WHERE id='study-control'");scoped=true;
@@ -421,6 +442,7 @@ test('isolated PostgreSQL schema, API reads, linked write workflows and rollback
       assert.ok((await edgeApi('/access/cros','staging')).some((c:any)=>c.id===cro.id));
       const newSite=await edgeApi('/sites','staging',{site_code:'TEST03',hospital_name:'Third synthetic site',city:'Test city',state:'Test state',pi_name:'Test PI',status:'Pending Approval'},201);
       assert.ok(newSite.id);
+      await edgeApi('/access/cros/'+cro.id+'/sites','staging',{siteIds:[site.id,site2.id],reason:'Synthetic CRA organization delegation'});
       const assignment={cro_id:cro.id,siteIds:[site2.id],valid_to:'2099-12-31',reason:'Synthetic delegation test'};
       await edgeApi('/access/users/'+cra+'/assignment','crc',assignment,403);
       await edgeApi('/access/users/'+cra+'/assignment','staging',assignment);
@@ -429,6 +451,24 @@ test('isolated PostgreSQL schema, API reads, linked write workflows and rollback
       await edgeApi('/participants/'+participant2.id+'/profile','cra');
       await edgeApi('/access/users/'+cra+'/assignment','staging',{...assignment,siteIds:[site.id]});
       assert.equal((await edgeApi('/sites','cra'))[0].id,site.id);
+      await edgeApi('/access/cros/'+cro.id+'/sites','crc',{siteIds:[site2.id],reason:'Denied'},403);
+      await edgeApi('/access/cros/'+cro.id+'/sites','staging',{siteIds:[site2.id],reason:'Remove CRO access to first site'});
+      assert.equal((await edgeApi('/sites','cra')).length,0);
+      await edgeApi('/participants/'+participant.id+'/profile','cra',undefined,404);
+      await edgeApi('/access/users/'+cra+'/assignment','staging',{...assignment,siteIds:[site.id]},400);
+      await edgeApi('/access/users/'+dm+'/assignment','staging',{...assignment,siteIds:[]});
+      assert.deepEqual((await edgeApi('/sites','dm')).map((x:any)=>x.id),[site2.id]);
+      await edgeApi('/participants/'+participant.id+'/profile','dm',undefined,404);
+      assert.equal((await edgeApi('/dashboard','dm')).kpis.totalSites,1);
+      assert.equal((await edgeApi('/management','dm')).records.some((x:any)=>x.id===lock.id),false); // transfer must not carry previous organization's request
+      await edgeApi('/access/cros/'+cro.id+'/sites','staging',{siteIds:[],reason:'CRO suspension of all site access'});
+      scoped=false;
+      await pg.exec(buildWorkspaceScopeSql());
+      await pg.exec(buildManagementSql({test:true}));
+      await pg.exec(buildEnterpriseSql({test:true}));
+      scoped=true;
+
+      assert.equal((await edgeApi('/sites','dm')).length,0);
       const mfaFetch:typeof fetch=async()=>Response.json({id:crc,email_confirmed_at:'2026-01-01',factors:[{status:'verified'}]});
       const mfaToken=(aal:string)=>'Bearer header.'+Buffer.from(JSON.stringify({sub:crc,aal})).toString('base64url')+'.signature';
       assert.equal(await resolveEdgeUser(mfaToken('aal1'),mfaFetch),null);
@@ -436,6 +476,28 @@ test('isolated PostgreSQL schema, API reads, linked write workflows and rollback
       await edgeApi('/access/users/'+created+'/status','staging',{status:'Suspended'});
       await edgeApi('/users','created',undefined,401);
       assert.equal(await resolveEdgeUser(undefined),null);
+      // Recovery rehearsal: dump and restore only the isolated synthetic test database.
+      scoped=false;
+      const fingerprintSql=`SELECT
+        (SELECT count(*) FROM clinxel_pmp.participants) AS participants,
+        (SELECT count(*) FROM clinxel_pmp.visits) AS visits,
+        (SELECT count(*) FROM clinxel_pmp.audit_trail) AS audit_rows,
+        (SELECT count(*) FROM clinxel_pmp.ecrf_forms) AS forms,
+        (SELECT count(*) FROM clinxel_pmp.cro_organizations) AS cros,
+        (SELECT md5(string_agg(id||':'||data_json,',' ORDER BY id)) FROM clinxel_pmp.ecrf_forms) AS crf_fingerprint,
+        (SELECT md5(string_agg(id||':'||COALESCE(new_value,''),',' ORDER BY id)) FROM clinxel_pmp.audit_trail) AS audit_fingerprint`;
+      const expectedSnapshot=(await pg.query(fingerprintSql)).rows;
+      const backup=await pg.dumpDataDir();
+      const recovered=new PGlite({loadDataDir:backup});
+      try{
+        await recovered.waitReady;
+        assert.deepEqual((await recovered.query(fingerprintSql)).rows,expectedSnapshot);
+        await recovered.exec("SET ROLE clinxel_edge_runtime");
+        await recovered.query("SELECT set_config('clinxel.actor_id',$1,false)",[dm]);
+        assert.equal(Number((await recovered.query('SELECT count(*) AS n FROM clinxel_pmp.sites')).rows[0].n),0);
+        console.log('Synthetic recovery rehearsal passed: participant/visit/form counts, CRF/audit fingerprints and restored CRO RLS.');
+      }finally{await recovered.close()}
+
     } finally {
       scoped=false;
       globalThis.fetch = originalFetch;

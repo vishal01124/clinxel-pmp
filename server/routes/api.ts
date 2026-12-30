@@ -12,7 +12,7 @@ import { ELIGIBILITY_CRITERIA, eligibilityMode, allowedSite, validDate, currentD
 import { generateVisitSchedule } from '../services/visitScheduler.js';
 import { validateParticipantEditChecks, validateEcrfForm } from '../services/validationEngine.js';
 
-import { SITE_ROLES, SINGLE_SITE_ROLES, ROLE_PERMISSIONS, workspaceRole, isCurrentDateRange } from '../middleware/workspace.js';
+import { SITE_ROLES, SINGLE_SITE_ROLES, CRO_ROLES, ROLE_PERMISSIONS, workspaceRole, isCurrentDateRange } from '../middleware/workspace.js';
 
 export const apiRouter = Router();
 apiRouter.use((req, res, next) => { void attachAuthUser(req, res, next).catch(next); });
@@ -30,8 +30,8 @@ apiRouter.get('/users', route(async (req: Request, res: Response) => {
   const db = getDb();
   const hosted = process.env.PMP_MODE === 'edge-staging';
   const rows = hosted ? [req.authUser!] : await db.prepare('SELECT id, username, full_name, email, role, organization, status, can_access_pii, permissions_json, delegation_valid_from, delegation_valid_to FROM users ORDER BY id').all();
-  const assignedSiteDetails = hosted && SITE_ROLES.includes(req.authUser!.role) ? await db.prepare('SELECT id, site_code, hospital_name, pi_name, status FROM sites ORDER BY site_code').all() : [];
-  res.json({ users: rows, currentUser: {...req.authUser, assignedSiteDetails} });
+  const assignedSiteDetails = hosted && (SITE_ROLES.includes(req.authUser!.role)||CRO_ROLES.includes(req.authUser!.role)) ? await db.prepare('SELECT id, site_code, hospital_name, pi_name, status FROM sites ORDER BY site_code').all() : [];
+  res.json({ users: rows, currentUser: {...req.authUser, assignedSiteDetails,...(hosted&&CRO_ROLES.includes(req.authUser!.role)?{assignedSites:assignedSiteDetails.map(x=>x.id)}:{})} });
 }));
 
 // Real hosted user accounts: each Auth UUID has a single private, dated workspace delegation.
@@ -46,15 +46,16 @@ apiRouter.post('/access/users', requirePermission('manage_access'), route(async 
   const db=getDb(), b=req.body;
   const role=b.role, email=String(b.email||'').trim().toLowerCase(), name=String(b.full_name||'').trim(), organizationInput=String(b.organization||'').trim();
   const croId=String(b.cro_id||'').trim();
-  const cro=croId?await db.prepare('SELECT id,name FROM cro_organizations WHERE id=?').get(croId):null;
-  if(croId&&(!cro||['Sponsor','Principal Investigator','Clinical Research Coordinator','System Administrator'].includes(role)))return res.status(400).json({error:'Select a valid CRO for a CRO role.'});
+  const cro=croId?await db.prepare('SELECT id,name,site_ids_json FROM cro_organizations WHERE id=?').get(croId):null;
+  if((CRO_ROLES.includes(role)&&!cro)||(croId&&!CRO_ROLES.includes(role)))return res.status(400).json({error:'Select a valid CRO for a CRO role.'});
   const organization=cro?String(cro.name):organizationInput;
   const expiration=String(b.valid_to||''), today=new Date().toISOString().slice(0,10);
   const siteIds: string[]=Array.isArray(b.siteIds)?[...new Set<string>(b.siteIds.map(String))]:[];
   if (!workspaceRole(role)||role==='System Administrator'||!/^\S+@\S+\.\S+$/.test(email)||email.length>254||!name||name.length>120||!organization||organization.length>160||!/^\d{4}-\d{2}-\d{2}$/.test(expiration)||!Number.isFinite(Date.parse(expiration))||expiration<today)
     return res.status(400).json({error:'Provide a valid name, email, organization, role and expiry date.'});
   if ((SINGLE_SITE_ROLES.includes(role)&&siteIds.length!==1)||(SITE_ROLES.includes(role)&&!siteIds.length)||(!SITE_ROLES.includes(role)&&siteIds.length)||siteIds.length>100)
-    return res.status(400).json({error:'Assign exactly one site for CRC/PI, or one or more for CRA/Medical Monitor. Other roles are study-wide.'});
+    return res.status(400).json({error:'Assign exactly one site for CRC/PI, or one or more for CRA/Medical Monitor. Central CRO roles inherit the assigned organization sites.'});
+  if(cro&&siteIds.some(site=>!(cro.site_ids_json as string[]).includes(site)))return res.status(400).json({error:'Member sites must be assigned to the selected CRO.'});
   for (const site of siteIds) if (!await db.prepare('SELECT id FROM sites WHERE id=?').get(site)) return res.status(400).json({error:'Assigned site not found.'});
   if (await db.prepare('SELECT id FROM users WHERE lower(email)=?').get(email)) return res.status(409).json({error:'Email already has a CLINXEL account.'});
   const secret=process.env.SUPABASE_SERVICE_ROLE_KEY;
@@ -83,7 +84,7 @@ apiRouter.post('/access/users', requirePermission('manage_access'), route(async 
   res.status(201).json({id});
 }));
 apiRouter.get('/access/cros',requirePermission('manage_access'),route(async(_req,res)=>{
- const rows=await getDb().prepare('SELECT id,code,name,created_at FROM cro_organizations ORDER BY name').all();
+ const rows=await getDb().prepare('SELECT id,code,name,created_at,site_ids_json AS "siteIds" FROM cro_organizations ORDER BY name').all();
  res.json(rows);
 }));
 apiRouter.post('/access/cros',requirePermission('manage_access'),route(async(req,res)=>{
@@ -95,6 +96,17 @@ apiRouter.post('/access/cros',requirePermission('manage_access'),route(async(req
  await logAudit({userId:a.id,userName:a.full_name,userRole:a.role,action:'CREATE_CRO',entityType:'cro',entityId:id,newValue:JSON.stringify({code,name})});
  res.status(201).json({id});
 }));
+apiRouter.post('/access/cros/:id/sites',requirePermission('manage_access'),route(async(req,res)=>{
+ const db=getDb(),a=req.authUser!,id=String(req.params.id),b=req.body||{},reason=String(b.reason||'').trim();
+ const cro=await db.prepare('SELECT id,site_ids_json FROM cro_organizations WHERE id=? FOR UPDATE').get(id);
+ if(!cro)return res.status(404).json({error:'CRO not found.'});
+ if(!Array.isArray(b.siteIds)||b.siteIds.length>100||b.siteIds.some((x:unknown)=>typeof x!=='string')||!reason||reason.length>500)return res.status(400).json({error:'Select authorized sites and give a reason.'});
+ const siteIds=[...new Set<string>(b.siteIds)];
+ for(const site of siteIds)if(!await db.prepare('SELECT id FROM sites WHERE id=?').get(site))return res.status(400).json({error:'Unknown site.'});
+ await db.prepare('UPDATE cro_organizations SET site_ids_json=?::jsonb WHERE id=?').run(JSON.stringify(siteIds),id);
+ await logAudit({userId:a.id,userName:a.full_name,userRole:a.role,action:'UPDATE_CRO_SITE_SCOPE',entityType:'cro',entityId:id,previousValue:JSON.stringify(cro.site_ids_json),newValue:JSON.stringify(siteIds),reason});
+ res.json({ok:true});
+}));
 apiRouter.post('/access/users/:id/assignment',requirePermission('manage_access'),route(async(req,res)=>{
  const db=getDb(),a=req.authUser!,id=String(req.params.id),b=req.body||{},today=currentDate(),yesterday=new Date(Date.now()-86400000).toISOString().slice(0,10);
  const row=await db.prepare('SELECT * FROM users WHERE id=? FOR UPDATE').get(id);
@@ -102,8 +114,9 @@ apiRouter.post('/access/users/:id/assignment',requirePermission('manage_access')
  const role=String(row.role),croId=String(b.cro_id||'').trim(),reason=String(b.reason||'').trim(),expiry=String(b.valid_to||'');
  const siteIds:string[]=Array.isArray(b.siteIds)?[...new Set<string>(b.siteIds.map(String))]:[];
  if(!reason||reason.length>500||!validDate(expiry)||expiry<today||siteIds.length>100||(SINGLE_SITE_ROLES.includes(role)&&siteIds.length!==1)||(SITE_ROLES.includes(role)&&!siteIds.length)||(!SITE_ROLES.includes(role)&&siteIds.length))return res.status(400).json({error:'Select valid site delegation, expiry and reason.'});
- const cro=croId?await db.prepare('SELECT id,name FROM cro_organizations WHERE id=?').get(croId):null;
- if(croId&&(!cro||SINGLE_SITE_ROLES.includes(role)))return res.status(400).json({error:'Invalid CRO assignment.'});
+ const cro=croId?await db.prepare('SELECT id,name,site_ids_json FROM cro_organizations WHERE id=?').get(croId):null;
+ if((CRO_ROLES.includes(role)&&!cro)||(croId&&!CRO_ROLES.includes(role)))return res.status(400).json({error:'Invalid CRO assignment.'});
+ if(cro&&siteIds.some(site=>!(cro.site_ids_json as string[]).includes(site)))return res.status(400).json({error:'Member sites must be assigned to the selected CRO.'});
  for(const site of siteIds)if(!await db.prepare('SELECT id FROM sites WHERE id=?').get(site))return res.status(404).json({error:'Site not found.'});
  const previous=await db.prepare('SELECT site_id,valid_from,valid_to FROM user_site_assignments WHERE user_id=?').all(id);
  const active=previous.filter(x=>isCurrentDateRange(x.valid_from,x.valid_to));
@@ -280,7 +293,7 @@ apiRouter.get('/dashboard', route(async (req: Request, res: Response) => {
       FROM protocol_deviations)
     SELECT * FROM sites_kpi CROSS JOIN participants_kpi CROSS JOIN visits_kpi CROSS JOIN ecrf_forms_kpi CROSS JOIN queries_kpi CROSS JOIN adverse_events_kpi CROSS JOIN clinical_endpoints_kpi CROSS JOIN protocol_deviations_kpi
   `).get(today, today, in30Days, today, today, today, in7Days, today)) as Record<string,unknown>;
-  if(!(process.env.PMP_MODE==='edge-staging'&&SITE_ROLES.includes(req.authUser!.role)))kpis.enrolmentTarget=1500;
+  if(process.env.PMP_MODE!=='edge-staging'||['System Administrator','Sponsor'].includes(req.authUser!.role))kpis.enrolmentTarget=1500;
 
   const {siteRecruitment,disposition,visitCompletion,queryByStatus,worklist,recruitmentTrend}=await readBundle({
     ...(process.env.PMP_MODE==="edge-staging"&&SINGLE_SITE_ROLES.includes(req.authUser!.role)?{worklist:{sql:"SELECT p.id,p.screening_id,p.status,s.site_code FROM participants p JOIN sites s ON s.id=p.site_id WHERE p.status IN ('Screened','Eligible') ORDER BY p.created_at DESC"}}:{}),

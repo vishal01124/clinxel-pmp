@@ -3,7 +3,7 @@ export const RUNTIME = 'clinxel_edge_runtime';
 export const SITE_TABLES = ['sites','participants','participant_pii','consent_records','eligibility_assessments','visits','ecrf_forms','lesions','implanted_devices','medications','followup_calls','queries','query_messages','adverse_events','clinical_endpoints','incident_reports','protocol_deviations','monitoring_visits','electronic_signatures','documents','audit_trail'];
 export function buildWorkspaceScopeSql() {
   const s='clinxel_pmp';
-  const globalRoles="('System Administrator','Sponsor','CRO Project Manager','Data Manager','QA Officer')";
+  const globalRoles="('System Administrator','Sponsor')";
   const funcs = `
 CREATE OR REPLACE FUNCTION ${s}.clinxel_actor_role() RETURNS text LANGUAGE sql STABLE SET search_path TO pg_catalog, clinxel_pmp AS $$
   SELECT role FROM clinxel_pmp.users WHERE id=current_setting('clinxel.actor_id',true) AND status='Active'
@@ -32,8 +32,8 @@ CREATE OR REPLACE FUNCTION ${s}.clinxel_workspace_version() RETURNS integer LANG
   const global = `${actor} IN ${globalRoles}`;
   const pii = `(${actor} IN ('Clinical Research Coordinator','Principal Investigator') AND EXISTS (SELECT 1 FROM clinxel_pmp.users u WHERE u.id=current_setting('clinxel.actor_id',true) AND u.can_access_pii=1))`;
   const predicate = {
-    sites:`(clinxel_pmp.clinxel_scope_site(id) OR ${actor}='Finance Officer')`,
-    participants:site,
+    sites:'clinxel_pmp.clinxel_scope_site(id)',
+    participants:`(${site} AND ${actor}<>'Finance Officer')`,
     participant_pii:`(${pii} AND ${child})`,
     consent_records:child, eligibility_assessments:child, visits:child,ecrf_forms:child,lesions:child,implanted_devices:child,
     medications:child,followup_calls:child,queries:`(${site} AND ${child})`,

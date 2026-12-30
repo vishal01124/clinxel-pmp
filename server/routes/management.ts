@@ -11,24 +11,34 @@ import {validDate} from '../services/screeningWorkflow.js';
 export const managementRouter=Router();
 const ADMIN='System Administrator',PM='CRO Project Manager',SP='Sponsor',DM='Data Manager',QA='QA Officer',CRC='Clinical Research Coordinator',PI='Principal Investigator',CRA='Clinical Research Associate',FIN='Finance Officer',MM='Medical Monitor';
 const central=[ADMIN,PM,DM,QA,SP];
+const validationCases:Record<string,string>={
+ CRC_LOGIN:'CRC actual-account login and assigned site',ROLE_ISOLATION:'Site/CRO authorization and denied cross-scope requests',BASELINE_EDC:'Baseline CRF entry and draft recovery',CONCURRENT_UPDATE:'Concurrent editing/version conflict',CRA_SDV:'CRA field verification and query lifecycle',PI_ATTEST:'PI test attestation and withdrawal',REPORTS:'Report reconciliation and masked export',BACKUP_RESTORE:'Authorized backup and segregated recovery rehearsal',MFA_SESSION:'Authenticator, password reset and session expiry',CRF_PROTOCOL:'Approved protocol to CRF traceability',LOCK_CLOSEOUT:'Study lock and close-out readiness'
+};
 const rules:Record<string,{create:string[];review:string[];site?:boolean}>={
- study:{create:[ADMIN,PM],review:[SP]},amendment:{create:[PM],review:[SP]},
- crf:{create:[DM,PM],review:[QA]},task:{create:[PM,CRA,PI,DM,QA],review:[PM,CRA,PI,DM,QA],site:true},
+ study:{create:[ADMIN],review:[SP]},amendment:{create:[PM],review:[SP]},
+ crf:{create:[DM,PM],review:[QA,SP]},task:{create:[PM,CRA,PI,DM,QA],review:[PM,CRA,PI,DM,QA],site:true},
  milestone:{create:[PM,CRA],review:[PM,SP],site:true},training:{create:[PM,CRA,PI,CRC],review:[PI,QA,CRA,PM],site:true},
  regulatory:{create:[PM,CRC,CRA,PI],review:[QA,PM],site:true},etmf:{create:[PM,CRC,CRA,PI,QA],review:[QA,PM,CRA],site:true},
  budget:{create:[FIN,PM],review:[SP],site:true},invoice:{create:[FIN],review:[SP,PM],site:true},
- lock:{create:[DM],review:[QA]},closeout:{create:[PM,DM],review:[SP]},
+ lock:{create:[DM],review:[QA,SP]},closeout:{create:[PM,DM],review:[SP]},
  optional:{create:[PM,DM],review:[QA]},
+ validation:{create:[ADMIN,QA,PM,DM,CRC,PI,CRA],review:[SP],site:true},
 };
 const canReviewRole=(roles:string[],role:string)=>roles.includes(role)||(role===ADMIN&&roles.includes(SP));
+const twoStage=(kind:string)=>['crf','lock'].includes(kind);
+const canReviewStage=(kind:string,status:string,role:string)=>{
+ const rule=rules[kind];if(!rule)return false;
+ if(twoStage(kind))return status==='Submitted'?role===QA:status==='QA Reviewed'&&[SP,ADMIN].includes(role);
+ return status==='Submitted'&&canReviewRole(rule.review,role);
+};
 const txt=(v:unknown,max=500)=>typeof v==='string'&&v.trim().length<=max?v.trim():'';
 const hosted=()=>process.env.PMP_MODE==='edge-staging';
 const parse=(v:unknown)=>JSON.parse(String(v||'{}'));
-function visibleKind(k:string,role:string){return role===FIN?['budget','invoice','control'].includes(k):central.includes(role)||['task','milestone','training','regulatory','etmf','optional','crf','control'].includes(k);}
+function visibleKind(k:string,role:string){return role===FIN?['budget','invoice','control'].includes(k):central.includes(role)||['task','milestone','training','regulatory','etmf','optional','crf','control','validation'].includes(k);}
 function siteScope(req:Request,site:any,kind:string){
  const a=req.authUser!;
  if(site && !rules[kind]?.site)return false;
- if(a.role===FIN)return ['budget','invoice'].includes(kind);
+ if(a.role===FIN)return ['budget','invoice'].includes(kind)&&Boolean(site);
  
  if(SITE_ROLES.includes(a.role))return Boolean(site&&a.assignedSites.includes(site));
  return !site||central.includes(a.role);
@@ -42,7 +52,7 @@ function publicRecord(r:any,role:string,actor:string){
  return {id:r.id,kind:r.kind,site_id:r.site_id,title:r.title,status:r.status,revision:r.revision,due_date:r.due_date,owner_id:r.owner_id,
  payload:p,history,created_at:r.created_at,updated_at:r.updated_at,
  canSubmit:(r.owner_id===actor||(r.kind==='task'&&assigned))&&['Draft','Returned'].includes(r.status),
- canReview:!!rule&&canReviewRole(rule.review,role)&&r.owner_id!==actor&&r.status==='Submitted'&&history.at(-1)?.actor!==actor};
+ canReview:canReviewStage(r.kind,r.status,role)&&r.owner_id!==actor&&history.at(-1)?.actor!==actor};
 }
 export async function dynamicDefinitions(visitNo:string){
  const rows=await getDb().prepare("SELECT id,payload_json FROM management_records WHERE kind='crf' AND status='Approved'").all();
@@ -75,16 +85,17 @@ managementRouter.get('/management',route(async(req,res)=>{
  const siteList=await db.prepare('SELECT id,site_code,hospital_name FROM sites ORDER BY site_code').all();
  const study=await db.prepare('SELECT study_id,study_title,protocol_version,protocol_date,study_design,planned_enrolment,followup_duration_months,ctri_number,sponsor,cro FROM study_config LIMIT 1').get();
  res.json({userRole:a.role,records:rows,sites:siteList,study,control:records.find(r=>r.id==='study-control')?.status||'Open',
-  rules:Object.fromEntries(Object.entries(rules).filter(([k])=>visibleKind(k,a.role)).map(([k,v])=>[k,{create:v.create.includes(a.role),review:canReviewRole(v.review,a.role),site:!!v.site}])),
-  protocolForms: a.role===FIN?{}:PROTOCOL_FORMS,
-  readiness:[PM,DM,QA,SP,ADMIN].includes(a.role)?await readiness():null});
+  rules:Object.fromEntries(Object.entries(rules).filter(([k])=>visibleKind(k,a.role)).map(([k,v])=>[k,{create:v.create.includes(a.role)&&(![PM,DM,QA,FIN].includes(a.role)||Boolean(a.cro_id)),review:canReviewRole(v.review,a.role),site:!!v.site}])),
+  protocolForms: a.role===FIN?{}:PROTOCOL_FORMS,validationCases:a.role===FIN?{}:validationCases,
+  readiness:[SP,ADMIN].includes(a.role)?await readiness():null});
 }));
 managementRouter.post('/management',route(async(req,res)=>{
  if(!hosted())return res.status(403).json({error:'Hosted test workspace only.'});
  const a=req.authUser!,b=req.body||{},kind=txt(b.kind,30),rule=rules[kind];
  if(!rule?.create.includes(a.role))return res.status(403).json({error:'Your role cannot create this record.'});
  const title=txt(b.title,120),site=txt(b.site_id,100)||null,due=txt(b.due_date,10)||null,p=b.payload||{};
- if(!title||!siteScope(req,site,kind)||(due&&!validDate(due))||typeof p!=='object'||Array.isArray(p))return res.status(400).json({error:'Enter a valid title, site and due date.'});
+ if(!title||(!['System Administrator','Sponsor'].includes(a.role)&&!a.cro_id&&!SITE_ROLES.includes(a.role))||!siteScope(req,site,kind)||(due&&!validDate(due))||typeof p!=='object'||Array.isArray(p))return res.status(400).json({error:'Enter a valid title, site and due date.'});
+ if(rule.site&&!site&&['task','milestone','training','regulatory','etmf','budget','invoice'].includes(kind))return res.status(400).json({error:'Select a permitted site for this operational record.'});
  if(site&&!await getDb().prepare('SELECT id FROM sites WHERE id=?').get(site))return res.status(404).json({error:'Site not found.'});
  const out:Record<string,unknown>={description:txt(p.description,2000),reference:txt(p.reference,200)};
  if(kind==='study'){
@@ -120,26 +131,30 @@ managementRouter.post('/management',route(async(req,res)=>{
    if(!['Lock','Unlock'].includes(p.action)||!out.description)return res.status(400).json({error:'Choose lock or exceptional unlock and record reason.'});out.action=p.action;
  }else if(kind==='closeout'){
    if(!out.description||!out.reference)return res.status(400).json({error:'Archive/close-out reference and rationale required.'});
+ }else if(kind==='validation'){
+   if(!Object.hasOwn(validationCases,String(p.testCase))||!['Pass','Fail','Blocked'].includes(p.result)||!txt(p.expected,1500)||!txt(p.actual,1500)||!out.reference)return res.status(400).json({error:'Select the test case, expected and actual results, outcome and evidence reference.'});
+   Object.assign(out,{testCase:p.testCase,result:p.result,expected:txt(p.expected,1500),actual:txt(p.actual,1500),executedAt:new Date().toISOString(),executedBy:a.id});
  }else if(kind==='optional'){
    if(!['ePRO','Imaging','IWRS','Drug accountability'].includes(p.module)||!out.description)return res.status(400).json({error:'Select optional module and justify applicability.'});out.module=p.module;
  }
  const id=crypto.randomUUID(),now=new Date().toISOString();
  const history=[{action:'Created',actor:a.id,role:a.role,at:now,reason:'Draft created'}];
- await getDb().prepare('INSERT INTO management_records(id,kind,site_id,title,owner_id,status,payload_json,history_json,due_date,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)').run(id,kind,site,title,a.id,'Draft',JSON.stringify(out),JSON.stringify(history),due,now,now);
+ await getDb().prepare('INSERT INTO management_records(id,kind,site_id,title,owner_id,status,payload_json,history_json,due_date,created_at,updated_at,cro_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)').run(id,kind,site,title,a.id,'Draft',JSON.stringify(out),JSON.stringify(history),due,now,now,a.cro_id||null);
  res.status(201).json({id});
 }));
 managementRouter.post('/management/:id/transition',route(async(req,res)=>{
  const a=req.authUser!,db=getDb(),r=await db.prepare('SELECT * FROM management_records WHERE id=? FOR UPDATE').get(req.params.id),b=req.body||{};
  if(!r||r.kind==='control')return res.status(404).json({error:'Record not found.'});
  const kind=String(r.kind),rule=rules[kind],p=parse(r.payload_json),history=parse(r.history_json),actor=a.id;
- if(!rule||!visibleKind(kind,a.role)||!siteScope(req,r.site_id,kind)&&a.role!==FIN)return res.status(403).json({error:'Not authorized.'});
+ if(!rule||!visibleKind(kind,a.role)||!siteScope(req,r.site_id,kind))return res.status(403).json({error:'Not authorized.'});
  if(b.revision!==r.revision)return res.status(409).json({error:'Record changed. Refresh and review latest revision.'});
  const action=txt(b.action,20),reason=txt(b.reason,1000);
  if(!reason)return res.status(400).json({error:'Enter an action reason / evidence.'});
  let next:string;
  if(action==='Submit'&&['Draft','Returned'].includes(String(r.status))&&(r.owner_id===actor||(kind==='task'&&p.assigneeRole===a.role)))next='Submitted';
- else if(['Approve','Return'].includes(action)&&r.status==='Submitted'&&canReviewRole(rule.review,a.role)&&r.owner_id!==actor&&history.at(-1)?.actor!==actor)next=action==='Approve'?'Approved':'Returned';
+ else if(['Approve','Return'].includes(action)&&canReviewStage(kind,String(r.status),a.role)&&r.owner_id!==actor&&history.at(-1)?.actor!==actor)next=action==='Return'?'Returned':twoStage(kind)&&r.status==='Submitted'?'QA Reviewed':'Approved';
  else return res.status(403).json({error:'Only the designated independent reviewer can review a submitted record.'});
+ if(next==='Approved'&&kind==='validation'&&p.result!=='Pass')return res.status(409).json({error:'Failed or blocked tests cannot be accepted as passing. Return for remediation and record a new execution.'});
  if(next==='Approved'&&['lock','closeout'].includes(kind)){
    const control=await db.prepare("SELECT status FROM management_records WHERE id='study-control'").get();
    let state=String(control?.status);
