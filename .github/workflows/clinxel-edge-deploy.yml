@@ -1,6 +1,12 @@
 name: CLINXEL Supabase Edge Backend
 on:
   workflow_dispatch:
+    inputs:
+      redeploy_existing:
+        description: 'Redeploy code only; keep previously provisioned CLINXEL runtime credentials'
+        required: true
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -54,6 +60,7 @@ jobs:
             fi
           done
       - name: Provision restricted CLINXEL test runtime
+        if: ${{ !inputs.redeploy_existing }}
         env:
           CLINXEL_DATABASE_URL: ${{ secrets.CLINXEL_DATABASE_URL }}
           CLINXEL_STAGING_OPERATOR_ID: ${{ secrets.CLINXEL_STAGING_OPERATOR_ID }}
@@ -63,6 +70,7 @@ jobs:
           umask 077
           node scripts/provision-edge.mjs
       - name: Store runtime credentials only in approved project
+        if: ${{ !inputs.redeploy_existing }}
         env:
           SUPABASE_ACCESS_TOKEN: ${{ secrets.CLINXEL_SUPABASE_ACCESS_TOKEN }}
         run: |
@@ -76,6 +84,7 @@ jobs:
         run: |
           url="https://evtbgljzklntydjgwqtc.supabase.co/functions/v1/clinxel-api"
           curl --fail --silent --show-error --retry 5 --retry-all-errors "$url/health" | jq -e '.status == "ok" and .project == "evtbgljzklntydjgwqtc" and .mode == "staging-only"'
+          curl --fail --silent --show-error "$url/config" | jq -e '.projectUrl == "https://evtbgljzklntydjgwqtc.supabase.co" and .operatorConfigured == true and .mode == "staging-only"' >/dev/null
           code=$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' "$url/api/dashboard" -H 'x-user-id: USR-01')
           test "$code" = "401"
           echo 'Live CLINXEL Edge database connection verified; anonymous and spoofed-user access denied.'
