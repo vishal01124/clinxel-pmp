@@ -19,6 +19,7 @@ export function createEdgeApp() {
       res.set('Access-Control-Allow-Origin', origin);
       res.set('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
       res.set('Access-Control-Allow-Headers', 'authorization, content-type, apikey');
+      res.set('Access-Control-Max-Age', '600');
     }
     if (req.method === 'OPTIONS') { res.status(204).end(); return; }
     // The Edge gateway passes the function-name prefix; support local smoke tests too.
@@ -27,12 +28,9 @@ export function createEdgeApp() {
   });
   app.get('/health', async (_req, res) => {
     try {
-      await getDb().prepare('SELECT count(*)::integer AS n FROM study_config').get();
-      const version=await getDb().prepare('SELECT clinxel_pmp.clinxel_workspace_version() AS version').get();
-      if(version?.version!==1) throw new Error('Workspace migration required');
-      const management=await getDb().prepare('SELECT clinxel_pmp.clinxel_management_version() AS version').get();
-      if(management?.version!==3) throw new Error('Management migration required');
-      res.json({status:'ok', mode:'staging-only', project:CLINXEL_PROJECT_REF, workspaceAccessVersion:1, clinicalWorkflowVersion:2, managementWorkflowVersion:3});
+      const health=await getDb().prepare('SELECT (SELECT count(*)::integer FROM study_config) AS n, clinxel_pmp.clinxel_workspace_version() AS version, clinxel_pmp.clinxel_management_version() AS management').get();
+      if(health?.version!==1||health?.management!==3)throw new Error('Workspace migration required');
+      res.json({status:'ok', mode:'staging-only', project:CLINXEL_PROJECT_REF, workspaceAccessVersion:1, clinicalWorkflowVersion:2, managementWorkflowVersion:3, performanceVersion:1});
     } catch { res.status(503).json({status:'unavailable'}); }
   });
   app.get('/config', (_req,res) => {

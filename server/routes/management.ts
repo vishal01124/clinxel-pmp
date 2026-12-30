@@ -47,26 +47,26 @@ export async function dynamicDefinitions(visitNo:string){
  for(const row of rows){const d=safeDefinition(parse(row.payload_json).definition);if(d)defs['CUSTOM_'+String(row.id).replaceAll('-','')]=d;}
  return Object.fromEntries(Object.entries(defs).filter(([,d])=>d.visits.includes(visitNo)));
 }
-async function count(sql:string){return Number((await getDb().prepare(sql).get())?.n||0);}
 async function readiness(){
- return {
-  enrolled:await count("SELECT count(*) AS n FROM participants WHERE participant_id IS NOT NULL"),
-  unresolvedParticipants:await count("SELECT count(*) AS n FROM participants WHERE status NOT IN ('Screen Failure','Study Completed','Consent Withdrawn','Investigator-Directed Exit','Lost to Follow-up','Deceased')"),
-  unresolvedDeviations:await count("SELECT count(*) AS n FROM protocol_deviations WHERE status NOT IN ('Closed','Resolved','Cancelled')"),
-  unresolvedVisits:await count("SELECT count(*) AS n FROM visits WHERE visit_status NOT IN ('Completed','Missed')"),
-  unsignedVisits:await count("SELECT count(*) AS n FROM visits WHERE visit_status='Completed' AND pi_signature_status<>'Signed'"),
-  unverifiedVisits:await count("SELECT count(*) AS n FROM visits WHERE visit_status='Completed' AND sdv_status<>'Verified'"),
-  openQueries:await count("SELECT count(*) AS n FROM queries WHERE status NOT IN ('Closed','Cancelled')"),
-  draftForms:await count("SELECT count(*) AS n FROM ecrf_forms WHERE status='Draft'"),
-  pendingSafety:await count("SELECT count(*) AS n FROM adverse_events WHERE safety_review_status LIKE 'Pending%'"),
-  pendingRetrospective:await count("SELECT count(*) AS n FROM visits WHERE retrospective_outcome_pending=1"),
- };
+ const row=await getDb().prepare(`SELECT
+  (SELECT count(*) FROM participants WHERE participant_id IS NOT NULL) AS "enrolled",
+  (SELECT count(*) FROM participants WHERE status NOT IN ('Screen Failure','Study Completed','Consent Withdrawn','Investigator-Directed Exit','Lost to Follow-up','Deceased')) AS "unresolvedParticipants",
+  (SELECT count(*) FROM protocol_deviations WHERE status NOT IN ('Closed','Resolved','Cancelled')) AS "unresolvedDeviations",
+  (SELECT count(*) FROM visits WHERE visit_status NOT IN ('Completed','Missed')) AS "unresolvedVisits",
+  (SELECT count(*) FROM visits WHERE visit_status='Completed' AND pi_signature_status<>'Signed') AS "unsignedVisits",
+  (SELECT count(*) FROM visits WHERE visit_status='Completed' AND sdv_status<>'Verified') AS "unverifiedVisits",
+  (SELECT count(*) FROM queries WHERE status NOT IN ('Closed','Cancelled')) AS "openQueries",
+  (SELECT count(*) FROM ecrf_forms WHERE status='Draft') AS "draftForms",
+  (SELECT count(*) FROM adverse_events WHERE safety_review_status LIKE 'Pending%') AS "pendingSafety",
+  (SELECT count(*) FROM visits WHERE retrospective_outcome_pending=1) AS "pendingRetrospective"
+ `).get();
+ return Object.fromEntries(Object.entries(row||{}).map(([k,v])=>[k,Number(v)])) as Record<string,number>;
 }
 const ready=(r:Awaited<ReturnType<typeof readiness>>)=>r.enrolled>0&&Object.entries(r).every(([k,v])=>k==='enrolled'||v===0);
 managementRouter.get('/management',route(async(req,res)=>{
  if(!hosted())return res.status(403).json({error:'Hosted test workspace only.'});
  const a=req.authUser!,db=getDb();
- const records=(await db.prepare("SELECT * FROM management_records ORDER BY created_at DESC").all()).filter(r=>visibleKind(String(r.kind),a.role));
+ const records=(await db.prepare("SELECT id,kind,site_id,title,owner_id,status,revision,due_date,created_at,updated_at,history_json,    CASE WHEN kind='etmf' THEN ((payload_json::jsonb - 'fileBase64') || jsonb_build_object('hasFile',jsonb_exists(payload_json::jsonb,'fileBase64')))::text ELSE payload_json END AS payload_json    FROM management_records ORDER BY created_at DESC").all()).filter(r=>visibleKind(String(r.kind),a.role));
  // Restrict draft CRF visibility to central roles; sponsor does not receive uploaded file contents.
  const rows=records.filter(r=>r.kind!=='control').map(r=>publicRecord(r,a.role,a.id));
  const siteList=a.role===FIN?[]:await db.prepare('SELECT id,site_code,hospital_name FROM sites ORDER BY site_code').all();

@@ -1,5 +1,6 @@
 import { Router, Request, Response } from 'express';
 import crypto from 'node:crypto';
+import { readBundle } from '../db/readBundle.js';
 import { getDb, logAudit } from '../db/connection.js';
 import { route } from '../middleware/route.js';
 import { attachAuthUser, requirePermission, AUTH_UUID } from '../middleware/auth.js';
@@ -147,63 +148,78 @@ apiRouter.get('/dashboard', route(async (req: Request, res: Response) => {
   const in7Days = new Date(Date.now() + 7 * 86400000).toISOString().split('T')[0];
   const in30Days = new Date(Date.now() + 30 * 86400000).toISOString().split('T')[0];
 
-  const count = async (sql: string, ...params: any[]) =>
-    ((await db.prepare(sql).get(...params)) as { cnt: number }).cnt;
+  const kpis= (await db.prepare(`
+    WITH sites_kpi AS (SELECT
+      COUNT(*) AS "totalSites",
+      COUNT(*) FILTER (WHERE status = 'Active') AS "activeSites",
+      COUNT(*) FILTER (WHERE status = 'Pending Approval') AS "pendingSiteApprovals",
+      COALESCE(SUM(enrolment_target),0) AS "enrolmentTarget"
+      FROM sites),
+    participants_kpi AS (SELECT
+      COUNT(*) AS "totalScreened",
+      COUNT(*) FILTER (WHERE status IN ('Eligible','Provisionally Enrolled','Enrolled','Active','Study Completed')) AS "eligiblePatients",
+      COUNT(*) FILTER (WHERE status = 'Screen Failure') AS "screenFailures",
+      COUNT(*) FILTER (WHERE is_provisional = 1 AND participant_id IS NOT NULL AND status != 'Screen Failure') AS "provisionallyEnrolled",
+      COUNT(*) FILTER (WHERE participant_id IS NOT NULL AND status != 'Screen Failure') AS "totalEnrolled",
+      COUNT(*) FILTER (WHERE status = 'Active') AS "activeParticipants",
+      COUNT(*) FILTER (WHERE status IN ('Consent Withdrawn','Investigator-Directed Exit')) AS "withdrawnPatients",
+      COUNT(*) FILTER (WHERE status = 'Lost to Follow-up') AS "lostToFollowUp",
+      COUNT(*) FILTER (WHERE status = 'Deceased') AS "deaths",
+      COUNT(*) FILTER (WHERE status = 'Study Completed') AS "studyCompletions"
+      FROM participants),
+    visits_kpi AS (SELECT
+      COUNT(*) FILTER (WHERE target_date = ? AND visit_status NOT IN ('Completed','Missed')) AS "todaysFollowups",
+      COUNT(*) FILTER (WHERE target_date > ? AND target_date <= ? AND visit_status NOT IN ('Completed','Missed')) AS "upcomingFollowups",
+      COUNT(*) FILTER (WHERE ? BETWEEN window_open_date AND window_close_date AND visit_status NOT IN ('Completed','Missed')) AS "withinVisitWindow",
+      COUNT(*) FILTER (WHERE window_close_date < ? AND visit_status NOT IN ('Completed','Missed')) AS "overdueFollowups",
+      COUNT(*) FILTER (WHERE visit_status = 'Missed') AS "missedVisits",
+      COUNT(*) FILTER (WHERE next_callback_date IS NOT NULL AND visit_status NOT IN ('Completed','Missed')) AS "pendingCallbacks",
+      COUNT(*) FILTER (WHERE visit_status = 'Completed' AND pi_signature_status = 'Pending') AS "pendingPiSignatures",
+      COUNT(*) FILTER (WHERE visit_status = 'Completed' AND sdv_status = 'Not reviewed') AS "pendingSdv",
+      COUNT(*) FILTER (WHERE lock_status = 'Locked') AS "lockedRecords",
+      COUNT(*) FILTER (WHERE target_date BETWEEN ? AND ? AND visit_status NOT IN ('Completed','Missed')) AS "upcoming7Days"
+      FROM visits),
+    ecrf_forms_kpi AS (SELECT
+      COUNT(*) FILTER (WHERE status = 'Draft') AS "incompleteEcrfs",
+      COUNT(*) FILTER (WHERE status IN ('Submitted','Signed')) AS "submittedEcrfs"
+      FROM ecrf_forms),
+    queries_kpi AS (SELECT
+      COUNT(*) FILTER (WHERE status IN ('Open','Assigned','Pending Site Response')) AS "openQueries",
+      COUNT(*) FILTER (WHERE status = 'Answered') AS "answeredQueries",
+      COUNT(*) FILTER (WHERE due_date < ? AND status NOT IN ('Closed','Cancelled')) AS "overdueQueries",
+      COUNT(*) FILTER (WHERE status = 'Reopened') AS "reopenedQueries"
+      FROM queries),
+    adverse_events_kpi AS (SELECT
+      COUNT(*) AS "totalAe",
+      COUNT(*) FILTER (WHERE is_serious = 1) AS "totalSae",
+      COUNT(*) FILTER (WHERE device_relatedness IN ('Possible','Definite')) AS "deviceRelatedEvents",
+      COUNT(*) FILTER (WHERE safety_review_status LIKE 'Pending%') AS "pendingSafetyReports"
+      FROM adverse_events),
+    clinical_endpoints_kpi AS (SELECT
+      COUNT(*) FILTER (WHERE endpoint_category LIKE '%MACE%') AS "maceEvents",
+      COUNT(*) FILTER (WHERE endpoint_category LIKE '%PoCE%') AS "poceEvents"
+      FROM clinical_endpoints),
+    protocol_deviations_kpi AS (SELECT
+      COUNT(*) FILTER (WHERE status = 'Open') AS "protocolDeviations"
+      FROM protocol_deviations)
+    SELECT * FROM sites_kpi CROSS JOIN participants_kpi CROSS JOIN visits_kpi CROSS JOIN ecrf_forms_kpi CROSS JOIN queries_kpi CROSS JOIN adverse_events_kpi CROSS JOIN clinical_endpoints_kpi CROSS JOIN protocol_deviations_kpi
+  `).get(today, today, in30Days, today, today, today, in7Days, today)) as Record<string,unknown>;
+  if(!(process.env.PMP_MODE==='edge-staging'&&SITE_ROLES.includes(req.authUser!.role)))kpis.enrolmentTarget=1500;
 
-  const kpis = {
-    totalSites: (await count('SELECT COUNT(*) as cnt FROM sites')),
-    activeSites: (await count("SELECT COUNT(*) as cnt FROM sites WHERE status = 'Active'")),
-    pendingSiteApprovals: (await count("SELECT COUNT(*) as cnt FROM sites WHERE status = 'Pending Approval'")),
-    totalScreened: (await count('SELECT COUNT(*) as cnt FROM participants')),
-    eligiblePatients: (await count("SELECT COUNT(*) as cnt FROM participants WHERE status IN ('Eligible','Provisionally Enrolled','Enrolled','Active','Study Completed')")),
-    screenFailures: (await count("SELECT COUNT(*) as cnt FROM participants WHERE status = 'Screen Failure'")),
-    provisionallyEnrolled: (await count("SELECT COUNT(*) as cnt FROM participants WHERE is_provisional = 1 AND participant_id IS NOT NULL AND status != 'Screen Failure'")),
-    totalEnrolled: (await count("SELECT COUNT(*) as cnt FROM participants WHERE participant_id IS NOT NULL AND status != 'Screen Failure'")),
-    enrolmentTarget: process.env.PMP_MODE === 'edge-staging' && SITE_ROLES.includes(req.authUser!.role) ? await count('SELECT COALESCE(SUM(enrolment_target),0) AS cnt FROM sites') : 1500,
-    activeParticipants: (await count("SELECT COUNT(*) as cnt FROM participants WHERE status = 'Active'")),
-    withdrawnPatients: (await count("SELECT COUNT(*) as cnt FROM participants WHERE status IN ('Consent Withdrawn','Investigator-Directed Exit')")),
-    lostToFollowUp: (await count("SELECT COUNT(*) as cnt FROM participants WHERE status = 'Lost to Follow-up'")),
-    deaths: (await count("SELECT COUNT(*) as cnt FROM participants WHERE status = 'Deceased'")),
-    studyCompletions: (await count("SELECT COUNT(*) as cnt FROM participants WHERE status = 'Study Completed'")),
-    todaysFollowups: (await count("SELECT COUNT(*) as cnt FROM visits WHERE target_date = ? AND visit_status NOT IN ('Completed','Missed')", today)),
-    upcomingFollowups: (await count("SELECT COUNT(*) as cnt FROM visits WHERE target_date > ? AND target_date <= ? AND visit_status NOT IN ('Completed','Missed')", today, in30Days)),
-    withinVisitWindow: (await count("SELECT COUNT(*) as cnt FROM visits WHERE ? BETWEEN window_open_date AND window_close_date AND visit_status NOT IN ('Completed','Missed')", today)),
-    overdueFollowups: (await count("SELECT COUNT(*) as cnt FROM visits WHERE window_close_date < ? AND visit_status NOT IN ('Completed','Missed')", today)),
-    missedVisits: (await count("SELECT COUNT(*) as cnt FROM visits WHERE visit_status = 'Missed'")),
-    pendingCallbacks: (await count("SELECT COUNT(*) as cnt FROM visits WHERE next_callback_date IS NOT NULL AND visit_status NOT IN ('Completed','Missed')")),
-    incompleteEcrfs: (await count("SELECT COUNT(*) as cnt FROM ecrf_forms WHERE status = 'Draft'")),
-    submittedEcrfs: (await count("SELECT COUNT(*) as cnt FROM ecrf_forms WHERE status IN ('Submitted','Signed')")),
-    openQueries: (await count("SELECT COUNT(*) as cnt FROM queries WHERE status IN ('Open','Assigned','Pending Site Response')")),
-    answeredQueries: (await count("SELECT COUNT(*) as cnt FROM queries WHERE status = 'Answered'")),
-    overdueQueries: (await count("SELECT COUNT(*) as cnt FROM queries WHERE due_date < ? AND status NOT IN ('Closed','Cancelled')", today)),
-    reopenedQueries: (await count("SELECT COUNT(*) as cnt FROM queries WHERE status = 'Reopened'")),
-    pendingPiSignatures: (await count("SELECT COUNT(*) as cnt FROM visits WHERE visit_status = 'Completed' AND pi_signature_status = 'Pending'")),
-    pendingSdv: (await count("SELECT COUNT(*) as cnt FROM visits WHERE visit_status = 'Completed' AND sdv_status = 'Not reviewed'")),
-    totalAe: (await count('SELECT COUNT(*) as cnt FROM adverse_events')),
-    totalSae: (await count('SELECT COUNT(*) as cnt FROM adverse_events WHERE is_serious = 1')),
-    deviceRelatedEvents: (await count("SELECT COUNT(*) as cnt FROM adverse_events WHERE device_relatedness IN ('Possible','Definite')")),
-    maceEvents: (await count("SELECT COUNT(*) as cnt FROM clinical_endpoints WHERE endpoint_category LIKE '%MACE%'")),
-    poceEvents: (await count("SELECT COUNT(*) as cnt FROM clinical_endpoints WHERE endpoint_category LIKE '%PoCE%'")),
-    pendingSafetyReports: (await count("SELECT COUNT(*) as cnt FROM adverse_events WHERE safety_review_status LIKE 'Pending%'")),
-    protocolDeviations: (await count("SELECT COUNT(*) as cnt FROM protocol_deviations WHERE status = 'Open'")),
-    lockedRecords: (await count("SELECT COUNT(*) as cnt FROM visits WHERE lock_status = 'Locked'")),
-    upcoming7Days: (await count("SELECT COUNT(*) as cnt FROM visits WHERE target_date BETWEEN ? AND ? AND visit_status NOT IN ('Completed','Missed')", today, in7Days)),
-  };
-
-  const siteRecruitment = (await db.prepare(`
+  const {siteRecruitment,disposition,visitCompletion,queryByStatus,worklist}=await readBundle({
+    ...(process.env.PMP_MODE==="edge-staging"&&SINGLE_SITE_ROLES.includes(req.authUser!.role)?{worklist:{sql:"SELECT p.id,p.screening_id,p.status,s.site_code FROM participants p JOIN sites s ON s.id=p.site_id WHERE p.status IN ('Screened','Eligible') ORDER BY p.created_at DESC"}}:{}),
+    siteRecruitment:{sql:`
     SELECT s.site_code, s.hospital_name, s.city, s.enrolment_target,
       COUNT(CASE WHEN p.participant_id IS NOT NULL AND p.status != 'Screen Failure' THEN 1 END) as enrolled
     FROM sites s
     LEFT JOIN participants p ON p.site_id = s.id
     GROUP BY s.id
     ORDER BY s.site_code
-  `).all());
-
-  const disposition = (await db.prepare(`
+  `},
+    disposition:{sql:`
     SELECT status, COUNT(*) as count FROM participants GROUP BY status
-  `).all());
-
-  const visitCompletion = (await db.prepare(`
+  `},
+    visitCompletion:{sql:`
     SELECT visit_number,
       SUM(CASE WHEN visit_status = 'Completed' THEN 1 ELSE 0 END) as completed,
       SUM(CASE WHEN visit_status IN ('Scheduled','In Progress') THEN 1 ELSE 0 END) as pending,
@@ -211,13 +227,13 @@ apiRouter.get('/dashboard', route(async (req: Request, res: Response) => {
     FROM visits
     GROUP BY visit_number
     ORDER BY visit_number
-  `).all());
-
-  const queryByStatus = (await db.prepare(`
+  `},
+    queryByStatus:{sql:`
     SELECT status, COUNT(*) as count FROM queries GROUP BY status
-  `).all());
+  `}
+  });
 
-  res.json({ kpis, charts: { siteRecruitment, disposition, visitCompletion, queryByStatus } });
+  res.json({ kpis, charts: { siteRecruitment, disposition, visitCompletion, queryByStatus },worklist:worklist||[] });
 }));
 
 // ==========================================
@@ -420,27 +436,28 @@ apiRouter.get('/participants/:id/profile', route(async (req: Request, res: Respo
   `).get(id));
   if (!participant) return res.status(404).json({ error: 'Participant not found' });
 
-  const pii = canPii
-    ? (await db.prepare('SELECT * FROM participant_pii WHERE participant_record_id = ?').get(id))
-    : { full_name: '[RESTRICTED - PII]', primary_phone: '[RESTRICTED]', email: '[RESTRICTED]', address: '[RESTRICTED]' };
-
-  const consents = (await db.prepare('SELECT * FROM consent_records WHERE participant_record_id = ? ORDER BY created_at DESC').all(id));
-  const eligibility = (await db.prepare('SELECT * FROM eligibility_assessments WHERE participant_record_id = ? ORDER BY updated_at DESC LIMIT 1').get(id));
-  const siteApproval=await db.prepare('SELECT approved_consent_versions, approved_languages, ec_approval_number, ec_approval_validity FROM sites WHERE id=?').get(participant.site_id);
-  const visits = (await db.prepare('SELECT * FROM visits WHERE participant_record_id = ? ORDER BY target_date').all(id));
-  const ecrfForms = (await db.prepare('SELECT * FROM ecrf_forms WHERE participant_record_id = ? ORDER BY updated_at DESC').all(id));
-  const lesions = (await db.prepare('SELECT * FROM lesions WHERE participant_record_id = ?').all(id));
-  const devices = (await db.prepare('SELECT * FROM implanted_devices WHERE participant_record_id = ?').all(id));
-  const medications = (await db.prepare('SELECT * FROM medications WHERE participant_record_id = ? ORDER BY start_date DESC').all(id));
-  const calls = (await db.prepare('SELECT * FROM followup_calls WHERE participant_record_id = ? ORDER BY created_at DESC').all(id));
-  const queries = (await db.prepare('SELECT * FROM queries WHERE participant_record_id = ? ORDER BY raised_at DESC').all(id));
-  const adverseEvents = (await db.prepare('SELECT * FROM adverse_events WHERE participant_record_id = ? ORDER BY onset_datetime DESC').all(id));
-  const endpoints = (await db.prepare('SELECT * FROM clinical_endpoints WHERE participant_record_id = ? ORDER BY event_date DESC').all(id));
-  const incidentReports = (await db.prepare('SELECT * FROM incident_reports WHERE participant_record_id = ? ORDER BY created_at DESC').all(id));
-  const deviations = (await db.prepare('SELECT * FROM protocol_deviations WHERE participant_record_id = ? ORDER BY detection_date DESC').all(id));
-  const signatures = (await db.prepare('SELECT * FROM electronic_signatures WHERE participant_record_id = ? ORDER BY signed_at DESC').all(id));
-  const documents = (await db.prepare('SELECT * FROM documents WHERE participant_record_id = ? ORDER BY uploaded_at DESC').all(id));
-  const auditTrail = (await db.prepare('SELECT * FROM audit_trail WHERE participant_id = ? OR entity_id = ? ORDER BY timestamp DESC LIMIT 100').all(id, id));
+  const bundle=await readBundle({
+    ...(canPii?{pii:{sql:'SELECT * FROM participant_pii WHERE participant_record_id = ?',params:[id],one:true}}:{}),
+    consents:{sql:'SELECT * FROM consent_records WHERE participant_record_id = ? ORDER BY created_at DESC',params:[id]},
+    eligibility:{sql:'SELECT * FROM eligibility_assessments WHERE participant_record_id = ? ORDER BY updated_at DESC LIMIT 1',params:[id],one:true},
+    siteApproval:{sql:'SELECT approved_consent_versions, approved_languages, ec_approval_number, ec_approval_validity FROM sites WHERE id=?',params:[participant.site_id],one:true},
+    visits:{sql:'SELECT * FROM visits WHERE participant_record_id = ? ORDER BY target_date',params:[id]},
+    ecrfForms:{sql:'SELECT * FROM ecrf_forms WHERE participant_record_id = ? ORDER BY updated_at DESC',params:[id]},
+    lesions:{sql:'SELECT * FROM lesions WHERE participant_record_id = ?',params:[id]},
+    devices:{sql:'SELECT * FROM implanted_devices WHERE participant_record_id = ?',params:[id]},
+    medications:{sql:'SELECT * FROM medications WHERE participant_record_id = ? ORDER BY start_date DESC',params:[id]},
+    calls:{sql:'SELECT * FROM followup_calls WHERE participant_record_id = ? ORDER BY created_at DESC',params:[id]},
+    queries:{sql:'SELECT * FROM queries WHERE participant_record_id = ? ORDER BY raised_at DESC',params:[id]},
+    adverseEvents:{sql:'SELECT * FROM adverse_events WHERE participant_record_id = ? ORDER BY onset_datetime DESC',params:[id]},
+    endpoints:{sql:'SELECT * FROM clinical_endpoints WHERE participant_record_id = ? ORDER BY event_date DESC',params:[id]},
+    incidentReports:{sql:'SELECT * FROM incident_reports WHERE participant_record_id = ? ORDER BY created_at DESC',params:[id]},
+    deviations:{sql:'SELECT * FROM protocol_deviations WHERE participant_record_id = ? ORDER BY detection_date DESC',params:[id]},
+    signatures:{sql:'SELECT * FROM electronic_signatures WHERE participant_record_id = ? ORDER BY signed_at DESC',params:[id]},
+    documents:{sql:'SELECT * FROM documents WHERE participant_record_id = ? ORDER BY uploaded_at DESC',params:[id]},
+    auditTrail:{sql:'SELECT * FROM audit_trail WHERE participant_id = ? OR entity_id = ? ORDER BY timestamp DESC LIMIT 100',params:[id, id]} 
+  });
+  const {consents,eligibility,siteApproval,visits,ecrfForms,lesions,devices,medications,calls,queries,adverseEvents,endpoints,incidentReports,deviations,signatures,documents,auditTrail}=bundle;
+  const pii=canPii?bundle.pii:{full_name:'[RESTRICTED - PII]',primary_phone:'[RESTRICTED]',email:'[RESTRICTED]',address:'[RESTRICTED]'};
 
   res.json({
     participant: canPii ? participant : {...participant,initials:'[RESTRICTED]',hospital_id:null},
@@ -1137,11 +1154,15 @@ apiRouter.get('/audit-trail', route(async (_req: Request, res: Response) => {
 
 apiRouter.get('/reports/summary', route(async (_req: Request, res: Response) => {
   const db = getDb();
-  const maceCount = ((await db.prepare("SELECT COUNT(DISTINCT participant_record_id) as cnt FROM clinical_endpoints WHERE endpoint_category LIKE '%MACE%'").get()) as { cnt: number }).cnt;
-  const poceCount = ((await db.prepare("SELECT COUNT(DISTINCT participant_record_id) as cnt FROM clinical_endpoints WHERE endpoint_category LIKE '%PoCE%'").get()) as { cnt: number }).cnt;
-  const enrolledCount = ((await db.prepare("SELECT COUNT(*) as cnt FROM participants WHERE participant_id IS NOT NULL AND status != 'Screen Failure'").get()) as { cnt: number }).cnt;
-  const brandDist = (await db.prepare('SELECT brand_name, COUNT(*) as count FROM implanted_devices GROUP BY brand_name').all());
-  const vesselDist = (await db.prepare('SELECT target_vessel, COUNT(*) as count FROM lesions GROUP BY target_vessel').all());
+  const counts=await db.prepare(`SELECT
+    (SELECT COUNT(DISTINCT participant_record_id) FROM clinical_endpoints WHERE endpoint_category LIKE '%MACE%') as "maceCount",
+    (SELECT COUNT(DISTINCT participant_record_id) FROM clinical_endpoints WHERE endpoint_category LIKE '%PoCE%') as "poceCount",
+    (SELECT COUNT(*) FROM participants WHERE participant_id IS NOT NULL AND status != 'Screen Failure') as "enrolledCount"`).get() as {maceCount:number;poceCount:number;enrolledCount:number};
+  const {maceCount,poceCount,enrolledCount}=counts;
+  const {brandDist,vesselDist}=await readBundle({
+    brandDist:{sql:'SELECT brand_name, COUNT(*) as count FROM implanted_devices GROUP BY brand_name'},
+    vesselDist:{sql:'SELECT target_vessel, COUNT(*) as count FROM lesions GROUP BY target_vessel'}
+  });
   res.json({
     enrolledCount,
     maceParticipantCount: maceCount,

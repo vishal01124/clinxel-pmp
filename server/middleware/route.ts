@@ -1,18 +1,18 @@
 import type { Request, Response, NextFunction } from 'express';
 import { withActor, withTransaction, getDb } from '../db/connection.js';
 
-// All mutations and their audit writes commit together. The JSON response is
+// Hosted reads reuse one actor-scoped transaction; mutations and their audit writes commit together. The JSON response is
 // held until commit succeeds; failed mutations cannot be reported as successful.
 export function route(handler: (req: Request, res: Response) => Promise<unknown>) {
   return (req: Request, res: Response, next: NextFunction) => {
-    if (req.method === 'GET') { void withActor(req.authUser?.id || '', () => handler(req, res)).catch(next); return; }
+    if (req.method === 'GET' && process.env.PMP_MODE!=='edge-staging') { void withActor(req.authUser?.id || '', () => handler(req, res)).catch(next); return; }
     const original = res.json;
     let payload: unknown;
     let captured = false;
     res.json = function (body: unknown) { payload = body; captured = true; return res; } as typeof res.json;
     class RejectedMutation extends Error {}
     void withActor(req.authUser?.id || '', () => withTransaction(async () => {
-      if(process.env.PMP_MODE==='edge-staging'){
+      if(process.env.PMP_MODE==='edge-staging'&&req.method!=='GET'){
         // Every hosted mutation serializes against lock approval, so a clinical write
         // cannot cross the lock boundary. Management actions remain reviewable.
         const control=await getDb().prepare("SELECT status FROM management_records WHERE id='study-control' FOR UPDATE").get();

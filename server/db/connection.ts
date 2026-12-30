@@ -76,8 +76,10 @@ function postgresBackend(uri: string): Backend {
     const client = await pool!.connect();
     try {
       if (transaction) await client.query('BEGIN');
-      await client.query((transaction ? 'SET LOCAL' : 'SET') + ' search_path TO clinxel_pmp, pg_catalog');
-      if (edgeRuntime) await client.query("SELECT set_config('clinxel.actor_id', $1, true)", [currentActorId()]);
+      if (edgeRuntime) {
+        // One parameterized round trip; both settings are transaction-local.
+        await client.query("SELECT set_config('search_path','clinxel_pmp,pg_catalog',true),set_config('clinxel.actor_id',$1,true)",[currentActorId()]);
+      } else await client.query((transaction ? 'SET LOCAL' : 'SET') + ' search_path TO clinxel_pmp, pg_catalog');
       const result = await fn(executor(client));
       if (transaction) await client.query('COMMIT');
       return result;

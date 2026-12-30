@@ -74,7 +74,8 @@ export const PatientsPage: React.FC<{ initialFilter?: NavFilter; canEdit?: boole
     }
   };
   const loadList = () => {
-    void loadSites().then(() => apiFetch<Array<Record<string, unknown>>>('/api/participants'))
+    void loadSites();
+    void apiFetch<Array<Record<string, unknown>>>('/api/participants')
       .then(setPatients).catch((e) => setErr(e.message));
   };
 

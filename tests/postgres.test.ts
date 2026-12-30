@@ -32,8 +32,9 @@ test('isolated PostgreSQL schema, API reads, linked write workflows and rollback
   process.env.NODE_ENV = 'test';
   const pg = new PGlite();
   await pg.waitReady;
+  let queryCount=0;
   const executor = {
-    query: async (sql: string, params: unknown[]) => (await pg.query<Record<string,unknown>>(postgresSql(sql), params)).rows,
+    query: async (sql: string, params: unknown[]) => {queryCount++;return (await pg.query<Record<string,unknown>>(postgresSql(sql), params)).rows;},
     exec: async (sql: string) => { await pg.exec(sql); },
   };
   let scoped=false;
@@ -137,7 +138,7 @@ test('isolated PostgreSQL schema, API reads, linked write workflows and rollback
       scoped=true;
       edgeServer = createEdgeApp().listen(0,'127.0.0.1'); await once(edgeServer,'listening');
       const edgeBase = 'http://127.0.0.1:' + (edgeServer.address() as {port:number}).port + '/clinxel-api';
-      assert.equal((await fetch(edgeBase+'/health')).status,200);
+      const health=await fetch(edgeBase+'/health');assert.equal(health.status,200);assert.equal((await health.json()).performanceVersion,1);
       assert.equal((await fetch(edgeBase+'/api/users',{headers:{'x-user-id':'USR-01'}})).status,401);
       assert.equal((await fetch(edgeBase+'/api/users',{headers:{Authorization:'Bearer other-token'}})).status,401);
       assert.equal((await fetch(edgeBase+'/api/users',{headers:{Authorization:'Bearer staging-token',Origin:'https://example.org'}})).status,403);
@@ -157,7 +158,29 @@ test('isolated PostgreSQL schema, API reads, linked write workflows and rollback
       const reviewed=await edgeApi('/participants','cra');assert.equal(reviewed.length,1);assert.equal(reviewed[0].full_name,'[RESTRICTED]');
       await edgeApi('/visits/'+visitId+'/ecrf/VITALS','cra',{data:{}},403);
       await edgeApi('/participants','sponsor',undefined,403);
-      assert.equal((await edgeApi('/dashboard','sponsor')).kpis.totalSites,2);
+      // Performance regression guard: SELECTs include authorization, dashboard counts and charts.
+      let before=queryCount;
+      const sponsorDashboard=await edgeApi('/dashboard','sponsor');
+      assert.equal(sponsorDashboard.kpis.totalSites,2);assert.equal(sponsorDashboard.kpis.totalEnrolled,2);
+      assert.equal(sponsorDashboard.worklist.length,0);
+      assert.equal(queryCount-before,3,'Hosted dashboard must use just three database statements');
+      before=queryCount;
+      const crcDashboard=await edgeApi('/dashboard','crc');
+      assert.equal(crcDashboard.kpis.totalSites,1);assert.equal(crcDashboard.kpis.totalEnrolled,1);
+      assert.equal(crcDashboard.charts.siteRecruitment.length,1);
+      assert.equal(queryCount-before,3,'CRC dashboard including worklist must use three database statements');
+      before=queryCount;
+      const optimizedProfile=await edgeApi('/participants/'+participant.id+'/profile','crc');
+      assert.equal(optimizedProfile.participant.id,participant.id);assert.equal(optimizedProfile.visits.length,8);
+      assert.equal(optimizedProfile.pii.full_name,'Synthetic participant');
+      assert.equal(queryCount-before,3,'Profile must use just three database statements');
+      const maskedProfile=await edgeApi('/participants/'+participant.id+'/profile','cra');
+      assert.equal(maskedProfile.pii.full_name,'[RESTRICTED - PII]');
+      assert.equal(maskedProfile.participant.initials,'[RESTRICTED]');
+      before=queryCount;
+      await edgeApi('/management','sponsor');
+      assert.equal(queryCount-before,5,'Management overview must not execute separate readiness queries');
+      console.log('Performance regression checks: dashboard=3 SQL statements; profile=3; management=5 (including authorization).');
       await edgeApi('/reports/summary','sponsor');
       await edgeApi('/participants','staging',{},403);
       const roleQuery=await edgeApi('/queries','cra',{site_id:site.id,participant_record_id:participant.id,visit_id:visitId,description:'Check test value'},201);
@@ -176,6 +199,9 @@ test('isolated PostgreSQL schema, API reads, linked write workflows and rollback
       const registered=await edgeApi('/participants','created',{site_id:site2.id,initials:'XX',age:56,gender:'Male',full_name:'Test newly registered',primary_phone:'0000011111',screening_date:'2026-01-01',consent_date:'2026-01-01',implantation_date:'2026-01-01'},201);
       const subjectPath='/participants/'+registered.id;
       assert.equal(registered.status,'Screened');assert.equal(registered.participantId,null);
+      assert.equal((await edgeApi('/dashboard','created')).worklist.some((r:any)=>r.id===registered.id),true);
+      assert.equal((await edgeApi('/dashboard','crc')).worklist.some((r:any)=>r.id===registered.id),false);
+      assert.equal((await edgeApi('/dashboard','sponsor')).worklist.length,0);
       assert.equal((await edgeApi(subjectPath+'/profile','created')).visits.length,0);
       await edgeApi(subjectPath+'/enroll','created',{enrolment_date:'2026-01-01'},409);
       await edgeApi(subjectPath+'/consent','created',{icf_version:'wrong'},400);

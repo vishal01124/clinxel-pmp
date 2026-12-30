@@ -1,33 +1,31 @@
-import React, { useEffect, useState } from 'react';
+import React, { lazy,Suspense,useEffect,useState } from 'react';
 import { apiFetch, setApiUserId, isHostedStaging } from './lib/api';
 import { NavFilter, NavSection, UserAccount } from './types';
 import { ROLE_NAV } from './lib/workspace';
-import { ManagementPage } from './pages/ManagementPage';
-import { AccessDirectoryPage } from './pages/AccessDirectoryPage';
-import { WorkspaceDashboard } from './pages/WorkspaceDashboard';
 import { Layout } from './components/Layout';
-import { DashboardPage } from './pages/DashboardPage';
-import { SitesPage } from './pages/SitesPage';
-import { PatientsPage } from './pages/PatientsPage';
-import { FollowupsPage } from './pages/FollowupsPage';
-import { QueriesPage } from './pages/QueriesPage';
-import { SafetyPage } from './pages/SafetyPage';
-import {
-  DevicesPage,
-  MonitoringPage,
-  DeviationsPage,
-  DocumentsPage,
-  LocksPage,
-  ReportsPage,
-  AuditTrailPage,
-  Phase0Page,
-} from './pages/OperationsPages';
+import { WorkspaceDashboard } from './pages/WorkspaceDashboard';
+const ManagementPage=lazy(()=>import('./pages/ManagementPage').then(m=>({default:m.ManagementPage})));
+const AccessDirectoryPage=lazy(()=>import('./pages/AccessDirectoryPage').then(m=>({default:m.AccessDirectoryPage})));
+const DashboardPage=lazy(()=>import('./pages/DashboardPage').then(m=>({default:m.DashboardPage})));
+const SitesPage=lazy(()=>import('./pages/SitesPage').then(m=>({default:m.SitesPage})));
+const PatientsPage=lazy(()=>import('./pages/PatientsPage').then(m=>({default:m.PatientsPage})));
+const FollowupsPage=lazy(()=>import('./pages/FollowupsPage').then(m=>({default:m.FollowupsPage})));
+const QueriesPage=lazy(()=>import('./pages/QueriesPage').then(m=>({default:m.QueriesPage})));
+const SafetyPage=lazy(()=>import('./pages/SafetyPage').then(m=>({default:m.SafetyPage})));
+const DevicesPage=lazy(()=>import('./pages/OperationsPages').then(m=>({default:m.DevicesPage})));
+const MonitoringPage=lazy(()=>import('./pages/OperationsPages').then(m=>({default:m.MonitoringPage})));
+const DeviationsPage=lazy(()=>import('./pages/OperationsPages').then(m=>({default:m.DeviationsPage})));
+const DocumentsPage=lazy(()=>import('./pages/OperationsPages').then(m=>({default:m.DocumentsPage})));
+const LocksPage=lazy(()=>import('./pages/OperationsPages').then(m=>({default:m.LocksPage})));
+const ReportsPage=lazy(()=>import('./pages/OperationsPages').then(m=>({default:m.ReportsPage})));
+const AuditTrailPage=lazy(()=>import('./pages/OperationsPages').then(m=>({default:m.AuditTrailPage})));
+const Phase0Page=lazy(()=>import('./pages/OperationsPages').then(m=>({default:m.Phase0Page})));
 
-export function App({onSignOut}: {onSignOut?: () => void} = {}) {
+export function App({onSignOut,initialSession}: {onSignOut?: () => void;initialSession?:{users:UserAccount[];currentUser:UserAccount}} = {}) {
   const [section, setSection] = useState<NavSection>('dashboard');
   const [filter, setFilter] = useState<NavFilter | undefined>(undefined);
-  const [users, setUsers] = useState<UserAccount[]>([]);
-  const [currentUser, setCurrentUser] = useState<UserAccount | null>(null);
+  const [users, setUsers] = useState<UserAccount[]>(initialSession?.users||[]);
+  const [currentUser, setCurrentUser] = useState<UserAccount | null>(initialSession?.currentUser||null);
   const [refreshKey, setRefreshKey] = useState(0);
   const [error,setError]=useState('');
 
@@ -40,7 +38,7 @@ export function App({onSignOut}: {onSignOut?: () => void} = {}) {
       .catch(e => setError(e.message));
   };
 
-  useEffect(loadUsers, []);
+  useEffect(()=>{if(!initialSession)loadUsers();}, []);
 
   const handleSwitchUser = async (userId: string) => {
     if (isHostedStaging) return;
@@ -68,7 +66,7 @@ export function App({onSignOut}: {onSignOut?: () => void} = {}) {
       hostedStaging={isHostedStaging}
       onSignOut={onSignOut}
     >
-      <div key={refreshKey}>
+      <Suspense fallback={<div className="p-6 bg-white rounded-xl border text-sm text-slate-500" role="status">Opening module…</div>}><div key={refreshKey}>
         {section === 'dashboard' && (isHostedStaging&&currentUser?<WorkspaceDashboard user={currentUser} onNavigate={handleNavigate}/>:<DashboardPage onNavigate={handleNavigate} />)}
         {section==='management'&&isHostedStaging&&<ManagementPage role={role}/>}
         {section==='access'&&isHostedStaging&&role==='System Administrator'&&<AccessDirectoryPage/>}
@@ -85,7 +83,7 @@ export function App({onSignOut}: {onSignOut?: () => void} = {}) {
         {section === 'reports' && <ReportsPage canExport={!isHostedStaging||role==='Data Manager'} />}
         {section === 'audit' && <AuditTrailPage />}
         {section === 'phase0' && <Phase0Page />}
-      </div>
+      </div></Suspense>
     </Layout>
   );
 }

@@ -40,8 +40,21 @@ export async function attachAuthUser(req: Request, res: Response, next: NextFunc
   const userId = isEdge ? await resolveEdgeUser(req.headers.authorization) : (req.headers['x-user-id'] as string) || 'USR-01';
   if (!userId) { res.status(401).json({ error: 'Authorized CLINXEL staging login required.' }); return; }
   const db = getDb();
-  if (isEdge && (await db.prepare('SELECT clinxel_pmp.clinxel_workspace_version() AS version').get())?.version !== 1) { res.status(503).json({error:'Workspace access migration required.'}); return; }
-  const userRow = await db.prepare('SELECT * FROM users WHERE id = ? AND status = ?').get(userId, 'Active');
+  let userRow:Record<string,unknown>|undefined, siteRows:Record<string,unknown>[];
+  if(isEdge){
+    // Authorization is checked on every request; combine the three DB reads, not the checks.
+    const rows=await db.prepare(`SELECT v.version,u.*,a.site_id AS assignment_site_id,a.role_at_site AS assignment_role,
+      a.valid_from AS assignment_from,a.valid_to AS assignment_to
+      FROM (SELECT clinxel_pmp.clinxel_workspace_version() AS version) v
+      LEFT JOIN users u ON u.id=? AND u.status='Active'
+      LEFT JOIN user_site_assignments a ON a.user_id=u.id`).all(userId);
+    if(rows[0]?.version!==1){res.status(503).json({error:'Workspace access migration required.'});return;}
+    userRow=rows[0]?.id?rows[0]:undefined;
+    siteRows=rows.filter(r=>r.assignment_site_id!==null&&r.assignment_site_id!==undefined).map(r=>({site_id:r.assignment_site_id,role_at_site:r.assignment_role,valid_from:r.assignment_from,valid_to:r.assignment_to}));
+  }else{
+    userRow=await db.prepare('SELECT * FROM users WHERE id = ? AND status = ?').get(userId,'Active');
+    siteRows=await db.prepare('SELECT site_id, role_at_site, valid_from, valid_to FROM user_site_assignments WHERE user_id = ?').all(userId);
+  }
   if (!userRow) { res.status(401).json({ error: 'Account is not provisioned or is suspended.' }); return; }
   const role = String(userRow.role);
   if (isEdge && (!workspaceRole(role) || !isCurrentDateRange(userRow.delegation_valid_from,userRow.delegation_valid_to) ||
@@ -49,7 +62,6 @@ export async function attachAuthUser(req: Request, res: Response, next: NextFunc
     res.status(403).json({ error: 'Workspace access is not authorized.' }); return;
   }
   // Existing demo user IDs are not Auth UUIDs and cannot enter hosted staging.
-  const siteRows = await db.prepare('SELECT site_id, role_at_site, valid_from, valid_to FROM user_site_assignments WHERE user_id = ?').all(userId);
   const assignedSites = [...new Set(siteRows.filter(s => !isEdge || (s.role_at_site === role && isCurrentDateRange(s.valid_from,s.valid_to))).map(s=>String(s.site_id)))];
   if (isEdge && SITE_ROLES.includes(role) && (!assignedSites.length || (SINGLE_SITE_ROLES.includes(role) && assignedSites.length !== 1))) {
     res.status(403).json({ error: 'No valid site delegation. Contact the administrator.' }); return;
