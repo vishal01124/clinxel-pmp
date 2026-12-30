@@ -1,7 +1,7 @@
 import { Router, Request, Response } from 'express';
 import crypto from 'node:crypto';
 import { readBundle } from '../db/readBundle.js';
-import { getDb, logAudit } from '../db/connection.js';
+import { getDb, logAudit, CLINXEL_PROJECT_REF } from '../db/connection.js';
 import { route } from '../middleware/route.js';
 import { attachAuthUser, requirePermission, AUTH_UUID } from '../middleware/auth.js';
 import { managementRouter,dynamicDefinitions } from './management.js';
@@ -65,7 +65,7 @@ apiRouter.post('/access/users', requirePermission('manage_access'), route(async 
   } else {
     const password=String(b.password||'');
     if(password.length<12||password.length>128) return res.status(400).json({error:'Use a unique test password of 12–128 characters.'});
-    response=await fetch(authUrl,{method:'POST',headers,body:JSON.stringify({email,password,email_confirm:true}),signal:AbortSignal.timeout(15000),redirect:'error'});
+    response=await fetch(authUrl,{method:'POST',headers,body:JSON.stringify({email,password,email_confirm:true,app_metadata:{clinxel_password_change_required:true,clinxel_credential_epoch:crypto.randomUUID()}}),signal:AbortSignal.timeout(15000),redirect:'error'});
   }
   if(!response.ok) return res.status(409).json({error:'Auth account could not be created or linked. If it already exists, use its confirmed Auth UID.'});
   const auth=await response.json();
@@ -86,6 +86,43 @@ apiRouter.post('/access/users/:id/status',requirePermission('manage_access'),rou
   await db.prepare('UPDATE users SET status=? WHERE id=?').run(status,id);
   await logAudit({userId:req.authUser!.id,userName:req.authUser!.full_name,userRole:req.authUser!.role,action:'WORKSPACE_STATUS',entityType:'user',entityId:id,newValue:status});
   res.json({ok:true});
+}));
+
+// Passwords are sent only to the project Auth API; never written to CLINXEL tables or audit values.
+const validNewPassword=(v:unknown):v is string=>typeof v==='string'&&v.length>=12&&v.length<=128&&v.trim()===v;
+async function setClinxelPassword(id:string,password:string,temporary:boolean){
+  const secret=process.env.SUPABASE_SERVICE_ROLE_KEY;
+  if(!secret)return false;
+  const response=await fetch('https://'+CLINXEL_PROJECT_REF+'.supabase.co/auth/v1/admin/users/'+id,{
+    method:'PUT',headers:{apikey:secret,Authorization:'Bearer '+secret,'Content-Type':'application/json'},redirect:'error',signal:AbortSignal.timeout(15000),
+    body:JSON.stringify({password,app_metadata:{clinxel_password_change_required:temporary,clinxel_credential_epoch:crypto.randomUUID()}}),
+  });
+  return response.ok;
+}
+apiRouter.post('/auth/password',route(async(req,res)=>{
+  if(process.env.PMP_MODE!=='edge-staging')return res.status(403).json({error:'Hosted workspace only.'});
+  const a=req.authUser!,b=req.body||{},old=b.currentPassword,password=b.newPassword;
+  if(typeof old!=='string'||!old||old.length>512||!validNewPassword(password)||password===old)return res.status(400).json({error:'Enter your current password and a different new password of 12–128 characters.'});
+  const key=process.env.SUPABASE_ANON_KEY||process.env.CLINXEL_PUBLISHABLE_KEY;
+  if(!key)return res.status(503).json({error:'Auth unavailable.'});
+  const verified=await fetch('https://'+CLINXEL_PROJECT_REF+'.supabase.co/auth/v1/token?grant_type=password',{
+    method:'POST',headers:{apikey:key,'Content-Type':'application/json'},body:JSON.stringify({email:a.email,password:old}),signal:AbortSignal.timeout(15000),redirect:'error',
+  });
+  const proof=await verified.json().catch(()=>({}));
+  if(!verified.ok||proof.user?.id!==a.id)return res.status(403).json({error:'Current password verification failed.'});
+  await logAudit({userId:a.id,userName:a.full_name,userRole:a.role,siteId:a.assignedSites[0]||null,action:'SELF_PASSWORD_CHANGED',entityType:'user',entityId:a.id,newValue:'Password rotated'});
+  if(!await setClinxelPassword(a.id,password,false))return res.status(409).json({error:'Password change was not confirmed by Auth.'});
+  res.json({ok:true,signInAgain:true});
+}));
+apiRouter.post('/access/users/:id/password',requirePermission('manage_access'),route(async(req,res)=>{
+  const actor=req.authUser!,id=String(req.params.id),b=req.body||{},reason=typeof b.reason==='string'?b.reason.trim():'';
+  if(process.env.PMP_MODE!=='edge-staging'||actor.id!==process.env.CLINXEL_STAGING_OPERATOR_ID||actor.role!=='System Administrator')return res.status(403).json({error:'Sponsor administrator required.'});
+  if(!AUTH_UUID.test(id)||id===actor.id||!validNewPassword(b.newPassword)||!reason||reason.length>500||b.confirm!==true)return res.status(400).json({error:'Enter a new temporary password (12–128 characters), reset reason and confirmation.'});
+  const target=await getDb().prepare('SELECT id,role FROM users WHERE id=?').get(id);
+  if(!target||target.role==='System Administrator')return res.status(404).json({error:'Managed CLINXEL account not found.'});
+  await logAudit({userId:actor.id,userName:actor.full_name,userRole:actor.role,action:'ADMIN_PASSWORD_RESET',entityType:'user',entityId:id,newValue:'Temporary password issued',reason});
+  if(!await setClinxelPassword(id,b.newPassword,true))return res.status(409).json({error:'Auth did not confirm the reset. Check the account before retrying.'});
+  res.json({ok:true,temporary:true});
 }));
 
 apiRouter.post('/auth/switch', route(async (req: Request, res: Response) => {

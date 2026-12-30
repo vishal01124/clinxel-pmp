@@ -21,7 +21,7 @@ const ReportsPage=lazy(()=>import('./pages/OperationsPages').then(m=>({default:m
 const AuditTrailPage=lazy(()=>import('./pages/OperationsPages').then(m=>({default:m.AuditTrailPage})));
 const Phase0Page=lazy(()=>import('./pages/OperationsPages').then(m=>({default:m.Phase0Page})));
 
-export function App({onSignOut,initialSession}: {onSignOut?: () => void;initialSession?:{users:UserAccount[];currentUser:UserAccount}} = {}) {
+export function App({onSignOut,onChangePassword,initialSession}: {onSignOut?: () => void;onChangePassword?:()=>void;initialSession?:{users:UserAccount[];currentUser:UserAccount}} = {}) {
   const [section, setSection] = useState<NavSection>('dashboard');
   const [filter, setFilter] = useState<NavFilter | undefined>(undefined);
   const [users, setUsers] = useState<UserAccount[]>(initialSession?.users||[]);
@@ -65,6 +65,7 @@ export function App({onSignOut,initialSession}: {onSignOut?: () => void;initialS
       onSwitchUser={handleSwitchUser}
       hostedStaging={isHostedStaging}
       onSignOut={onSignOut}
+      onChangePassword={onChangePassword}
     >
       <Suspense fallback={<div className="p-6 bg-white rounded-xl border text-sm text-slate-500" role="status">Opening module…</div>}><div key={refreshKey}>
         {section === 'dashboard' && (isHostedStaging&&currentUser?<WorkspaceDashboard user={currentUser} onNavigate={handleNavigate}/>:<DashboardPage onNavigate={handleNavigate} />)}

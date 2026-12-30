@@ -1,4 +1,5 @@
 import { Request, Response, NextFunction } from 'express';
+import { Buffer } from 'node:buffer';
 import { getDb, CLINXEL_PROJECT_REF } from '../db/connection.js';
 import { canUseRoute, isCurrentDateRange, ROLE_PERMISSIONS, SINGLE_SITE_ROLES, SITE_ROLES, workspaceRole } from './workspace.js';
 
@@ -13,13 +14,14 @@ export interface AuthUser {
   permissions: string[];
   assignedSites: string[];
   status?: string;
+  passwordChangeRequired?: boolean;
 }
 
 declare global { namespace Express { interface Request { authUser?: AuthUser } } }
 
 export const AUTH_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 // The Auth server verifies identity only. Role/site delegation comes exclusively from the private DB.
-export async function resolveEdgeUser(authorization: string | undefined, request: typeof fetch = fetch): Promise<string | null> {
+export async function resolveEdgeIdentity(authorization: string | undefined, request: typeof fetch = fetch): Promise<{id:string;passwordChangeRequired:boolean}|null> {
   const token = authorization?.match(/^Bearer ([A-Za-z0-9._-]+)$/i)?.[1];
   const key = process.env.SUPABASE_ANON_KEY || process.env.CLINXEL_PUBLISHABLE_KEY;
   if (!token || token.length > 8192 || !key) return null;
@@ -29,15 +31,27 @@ export async function resolveEdgeUser(authorization: string | undefined, request
       signal: AbortSignal.timeout(10000), redirect: 'error',
     });
     if (!response.ok) return null;
-    const user = await response.json() as { id?: string; is_anonymous?: boolean; email_confirmed_at?: string; banned_until?: string };
+    const user = await response.json() as { id?: string; is_anonymous?: boolean; email_confirmed_at?: string; banned_until?: string; app_metadata?: Record<string,unknown> };
     if (!user.id || !AUTH_UUID.test(user.id) || user.is_anonymous || !user.email_confirmed_at ||
         (user.banned_until && Date.parse(user.banned_until) > Date.now())) return null;
-    return user.id;
+    // Credential epoch comes from server-controlled Auth metadata, not user metadata.
+    // The Auth server has already verified the token; reject tokens issued before
+    // a CLINXEL password reset, without adding another database call.
+    const epoch=user.app_metadata?.clinxel_credential_epoch;
+    if(epoch){
+      const claims=JSON.parse(Buffer.from(token.split('.')[1],'base64url').toString('utf8'));
+      if(claims.sub!==user.id||claims.app_metadata?.clinxel_credential_epoch!==epoch)return null;
+    }
+    return {id:user.id,passwordChangeRequired:user.app_metadata?.clinxel_password_change_required===true};
   } catch { return null; }
+}
+export async function resolveEdgeUser(authorization: string | undefined, request: typeof fetch = fetch): Promise<string | null> {
+  return (await resolveEdgeIdentity(authorization,request))?.id||null;
 }
 export async function attachAuthUser(req: Request, res: Response, next: NextFunction): Promise<void> {
   const isEdge = process.env.PMP_MODE === 'edge-staging';
-  const userId = isEdge ? await resolveEdgeUser(req.headers.authorization) : (req.headers['x-user-id'] as string) || 'USR-01';
+  const identity=isEdge?await resolveEdgeIdentity(req.headers.authorization):null;
+  const userId = isEdge ? identity?.id : (req.headers['x-user-id'] as string) || 'USR-01';
   if (!userId) { res.status(401).json({ error: 'Authorized CLINXEL staging login required.' }); return; }
   const db = getDb();
   let userRow:Record<string,unknown>|undefined, siteRows:Record<string,unknown>[];
@@ -71,8 +85,11 @@ export async function attachAuthUser(req: Request, res: Response, next: NextFunc
     id:userId, username:String(userRow.username),full_name:String(userRow.full_name),email:String(userRow.email),
     role,organization:String(userRow.organization),status:'Active',
     can_access_pii: isEdge ? (SINGLE_SITE_ROLES.includes(role) && Number(userRow.can_access_pii) === 1 ? 1 : 0) : Number(userRow.can_access_pii),
-    permissions,assignedSites,
+    permissions,assignedSites,passwordChangeRequired:identity?.passwordChangeRequired||false,
   };
+  if(isEdge&&identity?.passwordChangeRequired&& !((req.method==='GET'&&/^\/users\/?$/.test(req.path))||(req.method==='POST'&&/^\/auth\/password\/?$/.test(req.path)))){
+    res.status(403).json({error:'Change your temporary password before accessing study data.'});return;
+  }
   if (isEdge && workspaceRole(role) && !canUseRoute(role,req.method,req.path)) {
     res.status(403).json({error:'This action is not permitted for your assigned workspace.'}); return;
   }

@@ -42,7 +42,7 @@ CREATE OR REPLACE FUNCTION ${s}.clinxel_workspace_version() RETURNS integer LANG
     protocol_deviations:`(${site} AND (participant_record_id IS NULL OR ${child}))`,
     monitoring_visits:site,electronic_signatures:child,
     documents:`((restricted_access=0 OR ${pii}) AND (site_id IS NULL OR ${site}) AND (participant_record_id IS NULL OR ${child}) AND (site_id IS NOT NULL OR participant_record_id IS NOT NULL OR ${global}))`,
-    audit_trail:`(${global} OR (site_id IS NOT NULL AND ${site}) OR (participant_id IS NOT NULL AND clinxel_pmp.clinxel_scope_participant(participant_id)) OR (visit_id IS NOT NULL AND clinxel_pmp.clinxel_scope_visit(visit_id)))`,
+    audit_trail:`(${global} OR (user_id=current_setting('clinxel.actor_id',true) AND entity_id=user_id AND entity_type='user' AND action='SELF_PASSWORD_CHANGED') OR (site_id IS NOT NULL AND ${site}) OR (participant_id IS NOT NULL AND clinxel_pmp.clinxel_scope_participant(participant_id)) OR (visit_id IS NOT NULL AND clinxel_pmp.clinxel_scope_visit(visit_id)))`,
   };
   let sql=funcs;
   for (const f of ['clinxel_actor_role()','clinxel_scope_site(text)','clinxel_scope_participant(text)','clinxel_scope_visit(text)','clinxel_workspace_version()']) {

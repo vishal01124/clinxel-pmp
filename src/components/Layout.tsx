@@ -16,6 +16,8 @@ import {
   FileSpreadsheet,
   ShieldCheck,
   ChevronRight,
+  Menu,
+  X,
 } from 'lucide-react';
 import { ROLE_NAV, ROLE_LABEL } from '../lib/workspace';
 import { NavSection, UserAccount } from '../types';
@@ -30,6 +32,7 @@ interface LayoutProps {
   preview?: boolean;
   hostedStaging?: boolean;
   onSignOut?: () => void;
+  onChangePassword?:()=>void;
 }
 
 const NAV_GROUPS: Array<{
@@ -84,19 +87,23 @@ export const Layout: React.FC<LayoutProps> = ({
   preview = false,
   hostedStaging = false,
   onSignOut,
+  onChangePassword,
 }) => {
+  const [mobileNav,setMobileNav]=React.useState(false);
   return (
     <div className="min-h-screen flex bg-slate-50 text-slate-900">
       {/* Sidebar */}
-      <aside className="no-print w-64 bg-navy-900 text-slate-100 flex flex-col shrink-0 border-r border-navy-800 shadow-lg">
+      {mobileNav&&<button type="button" aria-label="Close menu" className="md:hidden fixed inset-0 bg-slate-950/40 z-30" onClick={()=>setMobileNav(false)}/>}
+      <aside className={`no-print w-64 bg-navy-900 text-slate-100 flex-col shrink-0 border-r border-navy-800 shadow-lg ${mobileNav?'fixed inset-y-0 left-0 z-40 flex':'hidden md:flex'}`}>
         <div className="px-5 py-4 border-b border-navy-800">
+          <button type="button" aria-label="Close navigation" className="md:hidden float-right text-slate-300" onClick={()=>setMobileNav(false)}><X size={20}/></button>
           <div className="flex items-center gap-2.5">
             <div className="w-9 h-9 rounded-lg bg-teal-500/20 border border-teal-400/40 flex items-center justify-center text-teal-300 font-bold text-sm">
               PMP
             </div>
             <div>
               <h1 className="text-sm font-bold tracking-tight text-white leading-tight">
-                PMP – CRMS
+                CLINXEL
               </h1>
               <p className="text-[11px] text-teal-300 font-medium">Clinexel-PMP-001 v2.0</p>
             </div>
@@ -129,7 +136,7 @@ export const Layout: React.FC<LayoutProps> = ({
                   return (
                     <button
                       key={item.id}
-                      onClick={() => onNavigate(item.id)}
+                      onClick={() => {onNavigate(item.id);setMobileNav(false);}}
                       className={`w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-xs font-medium transition-all ${
                         active
                           ? 'bg-teal-600 text-white shadow-sm'
@@ -163,9 +170,10 @@ export const Layout: React.FC<LayoutProps> = ({
       {/* Main Content */}
       <div className="flex-1 flex flex-col min-w-0">
         {/* Top Bar */}
-        <header className="no-print h-14 bg-white border-b border-slate-200 px-6 flex items-center justify-between sticky top-0 z-20">
-          <div className="flex items-center gap-3 min-w-0">
-            <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-teal-50 text-teal-700 border border-teal-200">
+        <header className="no-print h-14 bg-white border-b border-slate-200 px-3 md:px-6 flex items-center justify-between sticky top-0 z-20">
+          <div className="flex items-center gap-2 min-w-0">
+            <button type="button" aria-label="Open navigation" className="md:hidden p-2 rounded-lg hover:bg-slate-100" onClick={()=>setMobileNav(true)}><Menu size={20}/></button>
+            <span className="hidden sm:inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-teal-50 text-teal-700 border border-teal-200">
               PMCF / PASS Registry · TEST ONLY
             </span>
             <p className="text-xs text-slate-500 truncate hidden md:block">
@@ -187,7 +195,7 @@ export const Layout: React.FC<LayoutProps> = ({
                 </span>
               </div>
             )}
-            {preview ? <span className="text-xs font-semibold text-amber-700">Public preview</span> : hostedStaging ? <div className="flex items-center gap-2"><span className="text-xs font-semibold text-amber-700">Staging only</span><button className="text-xs px-3 py-1.5 border border-slate-300 rounded-lg" onClick={onSignOut}>Sign out</button></div> : <div className="flex items-center gap-2">
+            {preview ? <span className="text-xs font-semibold text-amber-700">Public preview</span> : hostedStaging ? <div className="flex items-center gap-2"><span className="hidden sm:inline text-xs font-semibold text-amber-700">Staging only</span><button className="text-xs px-3 py-1.5 border border-slate-300 rounded-lg hover:bg-slate-50" onClick={onChangePassword}>Change password</button><button className="text-xs px-3 py-1.5 border border-slate-300 rounded-lg" onClick={onSignOut}>Sign out</button></div> : <div className="flex items-center gap-2">
               <label className="text-[11px] font-medium text-slate-500 hidden lg:inline">Active Role:</label>
               <select
                 value={currentUser?.id || 'USR-01'}
@@ -204,7 +212,7 @@ export const Layout: React.FC<LayoutProps> = ({
           </div>
         </header>
 
-        <main className="flex-1 p-6 overflow-y-auto">{hostedStaging && <div className="mb-4 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900 font-semibold">TEST DATA ONLY — no real patient information or clinical electronic signatures.</div>}{children}</main>
+        <main className="flex-1 p-3 sm:p-6 overflow-y-auto">{hostedStaging && <div className="mb-4 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900 font-semibold">TEST DATA ONLY — no real patient information or clinical electronic signatures.</div>}{children}</main>
       </div>
     </div>
   );

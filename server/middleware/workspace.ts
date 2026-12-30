@@ -25,7 +25,7 @@ export function workspaceRole(value: unknown): value is WorkspaceRole {
 const common = ['/users','/study-config'];
 const clinicalReads = ['/dashboard','/sites','/participants','/participants/[^/]+/profile','/followups','/visits/[^/]+/ecrf','/queries','/queries/[^/]+/messages','/safety','/devices/ifu','/deviations','/documents'];
 const reads: Record<WorkspaceRole,string[]> = {
-  'System Administrator': ['/dashboard','/sites','/access/users','/phase0/rtm'],
+  'System Administrator': ['/dashboard','/sites','/access/users','/phase0/rtm','/reports/summary'],
   'Sponsor': ['/dashboard','/reports/summary'],
   'CRO Project Manager': ['/dashboard','/sites','/monitoring','/deviations','/reports/summary','/phase0/rtm'],
   'Clinical Research Associate': [...clinicalReads,'/monitoring'],
@@ -37,7 +37,7 @@ const reads: Record<WorkspaceRole,string[]> = {
   'Finance Officer': [],
 };
 const writes: Record<WorkspaceRole,string[]> = {
-  'System Administrator': ['/sites','/access/users','/access/users/[^/]+/status'],
+  'System Administrator': ['/sites','/access/users','/access/users/[^/]+/status','/access/users/[^/]+/password'],
   'Sponsor': [],
   'CRO Project Manager': ['/sites'],
   'Clinical Research Associate': ['/queries','/queries/[^/]+/close','/queries/[^/]+/reopen','/sdv/[^/]+'],
@@ -49,6 +49,7 @@ const writes: Record<WorkspaceRole,string[]> = {
   'Finance Officer': [],
 };
 export function canUseRoute(role: WorkspaceRole, method: string, path: string): boolean {
+  if(method==='POST' && /^\/auth\/password\/?$/.test(path))return true;
   if(method==='GET' && /^\/management(?:\/records\/[^/]+\/file)?$/.test(path))return true;
   if(method==='POST' && /^\/management(?:\/[^/]+\/transition)?$/.test(path))return true;
   if(method==='POST' && /^\/pi-sign\/[^/]+$/.test(path))return role==='Principal Investigator';

@@ -1,5 +1,6 @@
 export interface UserAccount {
   id: string;
+  passwordChangeRequired?: boolean;
   assignedSites?: string[];
   assignedSiteDetails?: {id:string;site_code:string;hospital_name:string;pi_name:string;status:string}[];
   username: string;

@@ -20,6 +20,7 @@ const rules:Record<string,{create:string[];review:string[];site?:boolean}>={
  lock:{create:[DM],review:[QA]},closeout:{create:[PM,DM],review:[SP]},
  optional:{create:[PM,DM],review:[QA]},
 };
+const canReviewRole=(roles:string[],role:string)=>roles.includes(role)||(role===ADMIN&&roles.includes(SP));
 const txt=(v:unknown,max=500)=>typeof v==='string'&&v.trim().length<=max?v.trim():'';
 const hosted=()=>process.env.PMP_MODE==='edge-staging';
 const parse=(v:unknown)=>JSON.parse(String(v||'{}'));
@@ -39,7 +40,7 @@ function publicRecord(r:any,role:string,actor:string){
  return {id:r.id,kind:r.kind,site_id:r.site_id,title:r.title,status:r.status,revision:r.revision,due_date:r.due_date,owner_id:r.owner_id,
  payload:p,history,created_at:r.created_at,updated_at:r.updated_at,
  canSubmit:(r.owner_id===actor||(r.kind==='task'&&assigned))&&['Draft','Returned'].includes(r.status),
- canReview:!!rule?.review.includes(role)&&r.owner_id!==actor&&r.status==='Submitted'&&history.at(-1)?.actor!==actor};
+ canReview:!!rule&&canReviewRole(rule.review,role)&&r.owner_id!==actor&&r.status==='Submitted'&&history.at(-1)?.actor!==actor};
 }
 export async function dynamicDefinitions(visitNo:string){
  const rows=await getDb().prepare("SELECT id,payload_json FROM management_records WHERE kind='crf' AND status='Approved'").all();
@@ -72,7 +73,7 @@ managementRouter.get('/management',route(async(req,res)=>{
  const siteList=a.role===FIN?[]:await db.prepare('SELECT id,site_code,hospital_name FROM sites ORDER BY site_code').all();
  const study=await db.prepare('SELECT study_id,study_title,protocol_version,protocol_date,study_design,planned_enrolment,followup_duration_months,ctri_number,sponsor,cro FROM study_config LIMIT 1').get();
  res.json({userRole:a.role,records:rows,sites:siteList,study,control:records.find(r=>r.id==='study-control')?.status||'Open',
-  rules:Object.fromEntries(Object.entries(rules).filter(([k])=>visibleKind(k,a.role)).map(([k,v])=>[k,{create:v.create.includes(a.role),review:v.review.includes(a.role),site:!!v.site}])),
+  rules:Object.fromEntries(Object.entries(rules).filter(([k])=>visibleKind(k,a.role)).map(([k,v])=>[k,{create:v.create.includes(a.role),review:canReviewRole(v.review,a.role),site:!!v.site}])),
   protocolForms: a.role===FIN?{}:PROTOCOL_FORMS,
   readiness:[PM,DM,QA,SP,ADMIN].includes(a.role)?await readiness():null});
 }));
@@ -132,7 +133,7 @@ managementRouter.post('/management/:id/transition',route(async(req,res)=>{
  if(!reason)return res.status(400).json({error:'Enter an action reason / evidence.'});
  let next:string;
  if(action==='Submit'&&['Draft','Returned'].includes(String(r.status))&&(r.owner_id===actor||(kind==='task'&&p.assigneeRole===a.role)))next='Submitted';
- else if(['Approve','Return'].includes(action)&&r.status==='Submitted'&&rule.review.includes(a.role)&&r.owner_id!==actor&&history.at(-1)?.actor!==actor)next=action==='Approve'?'Approved':'Returned';
+ else if(['Approve','Return'].includes(action)&&r.status==='Submitted'&&canReviewRole(rule.review,a.role)&&r.owner_id!==actor&&history.at(-1)?.actor!==actor)next=action==='Approve'?'Approved':'Returned';
  else return res.status(403).json({error:'Only the designated independent reviewer can review a submitted record.'});
  if(next==='Approved'&&['lock','closeout'].includes(kind)){
    const control=await db.prepare("SELECT status FROM management_records WHERE id='study-control'").get();

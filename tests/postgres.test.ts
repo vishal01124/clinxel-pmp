@@ -105,18 +105,29 @@ test('isolated PostgreSQL schema, API reads, linked write workflows and rollback
     process.env.CLINXEL_STAGING_OPERATOR_ID = operator;
     process.env.SUPABASE_ANON_KEY = 'sb_publishable_test-key';
     const originalFetch = globalThis.fetch;
+    const authMetadata:Record<string,any>={},authPasswords:Record<string,string>={[pi]:'synthetic-pi-password',[finance]:'synthetic-finance-password'};
+    const issued=new Map<string,string>();
+    function issue(id:string){const token='header.'+Buffer.from(JSON.stringify({sub:id,app_metadata:authMetadata[id]||{}})).toString('base64url')+'.signature';issued.set(token,id);return 'jwt:'+token;}
+    let createdLogin='created';
+
     const mockAuth = async (input: RequestInfo | URL, init?: RequestInit) => {
       if (String(input).endsWith('/auth/v1/user')) {
         assert.equal(String(input), 'https://evtbgljzklntydjgwqtc.supabase.co/auth/v1/user');
         const token = new Headers(init?.headers).get('authorization');
         const ids:Record<string,string>={'Bearer staging-token':operator,'Bearer crc-token':crc,'Bearer cra-token':cra,'Bearer sponsor-token':sponsor,'Bearer created-token':created,'Bearer pi-token':pi,'Bearer pm-token':pm,'Bearer dm-token':dm,'Bearer qa-token':qa,'Bearer finance-token':finance};
-        return Response.json({id:ids[token||'']||'other-user',email_confirmed_at:'2026-01-01'});
+        const id=ids[token||'']||issued.get(String(token||'').replace(/^Bearer /,''))||'other-user';return Response.json({id,email_confirmed_at:'2026-01-01',app_metadata:authMetadata[id]||{}});
       }
       if(String(input).endsWith('/auth/v1/token?grant_type=password')){
-        const b=JSON.parse(String(init?.body));return b.password==='synthetic-pi-password'?Response.json({user:{id:pi}}):Response.json({error:'invalid'},{status:400});
+        const b=JSON.parse(String(init?.body));const id=b.email==='new-crc@example.invalid'?created:b.email===finance+'@example.invalid'?finance:b.email===pi+'@example.invalid'?pi:undefined;return id&&authPasswords[id]===b.password?Response.json({user:{id}}):Response.json({error:'invalid'},{status:400});
       }
       if(String(input).endsWith('/auth/v1/admin/users')&&init?.method==='POST'){
-        const b=JSON.parse(String(init.body));return Response.json({id:created,email:b.email,email_confirmed_at:'2026-01-01'});
+        const b=JSON.parse(String(init.body));authMetadata[created]=b.app_metadata;authPasswords[created]=b.password;return Response.json({id:created,email:b.email,email_confirmed_at:'2026-01-01',app_metadata:b.app_metadata});
+      }
+      if(String(input).includes('/auth/v1/admin/users/')&&init?.method==='PUT'){
+        const id=String(input).split('/').pop()!,b=JSON.parse(String(init.body));
+        assert.ok([created,finance].includes(id));assert.equal(new Headers(init.headers).get('authorization'),'Bearer test-only-key');
+        authMetadata[id]={...authMetadata[id],...b.app_metadata};authPasswords[id]=b.password;
+        return Response.json({id,app_metadata:authMetadata[id]});
       }
       return originalFetch(input,init);
     };
@@ -138,7 +149,7 @@ test('isolated PostgreSQL schema, API reads, linked write workflows and rollback
       scoped=true;
       edgeServer = createEdgeApp().listen(0,'127.0.0.1'); await once(edgeServer,'listening');
       const edgeBase = 'http://127.0.0.1:' + (edgeServer.address() as {port:number}).port + '/clinxel-api';
-      const health=await fetch(edgeBase+'/health');assert.equal(health.status,200);const healthBody=await health.json();assert.equal(healthBody.performanceVersion,1);assert.equal(healthBody.clinicalWorkflowVersion,3);
+      const health=await fetch(edgeBase+'/health');assert.equal(health.status,200);const healthBody=await health.json();assert.equal(healthBody.performanceVersion,1);assert.equal(healthBody.clinicalWorkflowVersion,3);assert.equal(healthBody.portalWorkflowVersion,1);
       assert.equal((await fetch(edgeBase+'/api/users',{headers:{'x-user-id':'USR-01'}})).status,401);
       assert.equal((await fetch(edgeBase+'/api/users',{headers:{Authorization:'Bearer other-token'}})).status,401);
       assert.equal((await fetch(edgeBase+'/api/users',{headers:{Authorization:'Bearer staging-token',Origin:'https://example.org'}})).status,403);
@@ -148,7 +159,7 @@ test('isolated PostgreSQL schema, API reads, linked write workflows and rollback
       assert.equal((await fetch(edgeBase+'/api/auth/switch',{method:'POST',headers:{Authorization:'Bearer staging-token','Content-Type':'application/json'},body:JSON.stringify({userId:'USR-01'})})).status,403);
       assert.equal((await fetch(edgeBase+'/api/dashboard',{headers:{Authorization:'Bearer staging-token'}})).status,200);
       const edgeApi=async(path:string,token:string,body?:any,expected=200)=>{
-        const r=await fetch(edgeBase+'/api'+path,{method:body?'POST':'GET',headers:{Authorization:'Bearer '+token+'-token','Content-Type':'application/json','x-user-id':operator},...(body?{body:JSON.stringify(body)}:{})});const b=await r.json();assert.equal(r.status,expected,path+' '+JSON.stringify(b));return b;
+        const resolved=token==='created'?createdLogin:token;const r=await fetch(edgeBase+'/api'+path,{method:body?'POST':'GET',headers:{Authorization:'Bearer '+(resolved.startsWith('jwt:')?resolved.slice(4):resolved+'-token'),'Content-Type':'application/json','x-user-id':operator},...(body?{body:JSON.stringify(body)}:{})});const b=await r.json();assert.equal(r.status,expected,path+' '+JSON.stringify(b));return b;
       };
       assert.equal((await edgeApi('/sites','crc')).length,1);
       const own=await edgeApi('/participants','crc');assert.equal(own.length,1);assert.equal(own[0].id,participant.id);
@@ -195,7 +206,24 @@ test('isolated PostgreSQL schema, API reads, linked write workflows and rollback
       await edgeApi('/queries','cra',{site_id:site2.id,participant_record_id:participant2.id,description:'Forbidden'},404);
       await edgeApi('/access/users','crc',undefined,403);
       await edgeApi('/access/users','staging',{full_name:'New test CRC',email:'new-crc@example.invalid',organization:'Test',role:'Clinical Research Coordinator',siteIds:[site2.id],valid_to:'2099-12-31',password:'synthetic-password'},201);
+      // An issued account must set a private password before any study data is returned.
+      assert.equal(authMetadata[created].clinxel_password_change_required,true);
+      createdLogin=issue(created);const initialLogin=createdLogin;
+      assert.equal((await edgeApi('/users','created')).currentUser.passwordChangeRequired,true);
+      await edgeApi('/participants','created',undefined,403);
+      await edgeApi('/auth/password','created',{currentPassword:'incorrect',newPassword:'personal-password-1'},403);
+      await edgeApi('/auth/password','created',{currentPassword:'synthetic-password',newPassword:'personal-password-1'});
+      assert.equal(authMetadata[created].clinxel_password_change_required,false);
+      await edgeApi('/users',initialLogin,undefined,401);
+      createdLogin=issue(created);
+      assert.equal((await edgeApi('/users','created')).currentUser.passwordChangeRequired,false);
       assert.equal((await edgeApi('/participants','created'))[0].id,participant2.id);
+      await edgeApi('/reports/summary','staging');
+      await edgeApi('/participants','staging',undefined,403);
+      await edgeApi('/access/users','sponsor',undefined,403);
+      await edgeApi('/access/users/'+created+'/password','sponsor',{newPassword:'temp-password-123',reason:'test',confirm:true},403);
+      await edgeApi('/access/users/'+created+'/password','crc',{newPassword:'temp-password-123',reason:'test',confirm:true},403);
+      await edgeApi('/access/users/'+'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'+'/password','staging',{newPassword:'temp-password-123',reason:'test',confirm:true},404);
       const registered=await edgeApi('/participants','created',{site_id:site2.id,initials:'XX',age:56,gender:'Male',full_name:'Test newly registered',primary_phone:'0000011111',screening_date:'2026-01-01',consent_date:'2026-01-01',implantation_date:'2026-01-01'},201);
       const subjectPath='/participants/'+registered.id;
       assert.equal(registered.status,'Screened');assert.equal(registered.participantId,null);
@@ -259,7 +287,8 @@ test('isolated PostgreSQL schema, API reads, linked write workflows and rollback
       const budget=await edgeApi('/management','finance',{kind:'budget',title:'Synthetic budget',payload:{reference:'TEST-BUDGET',amount:12000}},201);
       await edgeApi('/management/'+budget.id+'/transition','finance',{action:'Submit',revision:1,reason:'Ready for review'});
       await edgeApi('/management/'+budget.id+'/transition','finance',{action:'Approve',revision:2,reason:'Not allowed'},403);
-      await edgeApi('/management/'+budget.id+'/transition','sponsor',{action:'Approve',revision:2,reason:'Synthetic approval'});
+      assert.ok((await edgeApi('/management','staging')).records.find((r:any)=>r.id===budget.id).canReview);
+      await edgeApi('/management/'+budget.id+'/transition','staging',{action:'Approve',revision:2,reason:'Synthetic sponsor admin approval'});
       assert.equal((await edgeApi('/management','sponsor')).records.find((r:any)=>r.id===budget.id).status,'Approved');
       assert.equal((await edgeApi('/management','crc')).records.some((r:any)=>r.id===budget.id),false);
       await edgeApi('/management','sponsor',{kind:'budget',title:'Denied',payload:{reference:'X',amount:2}},403);
@@ -290,6 +319,21 @@ test('isolated PostgreSQL schema, API reads, linked write workflows and rollback
       scoped=false;await pg.exec("UPDATE management_records SET status='Locked' WHERE id='study-control'");scoped=true;
       await edgeApi('/visits/'+v0.id+'/ecrf/DEMOGRAPHICS','created',{...baseForm,data:{}},423);
       scoped=false;await pg.exec("UPDATE management_records SET status='Open' WHERE id='study-control'");scoped=true;
+      const staleLogin=createdLogin;
+      await edgeApi('/access/users/'+created+'/password','staging',{newPassword:'temp-password-123',reason:'Test credential reset',confirm:true});
+      assert.equal(authMetadata[created].clinxel_password_change_required,true);
+      await edgeApi('/users',staleLogin,undefined,401);
+      createdLogin=issue(created);assert.equal((await edgeApi('/users','created')).currentUser.passwordChangeRequired,true);
+      await edgeApi('/participants','created',undefined,403);
+      await edgeApi('/auth/password','created',{currentPassword:'temp-password-123',newPassword:'new-personal-password-456'});
+      createdLogin=issue(created);
+      assert.equal((await edgeApi('/users','created')).currentUser.passwordChangeRequired,false);
+      await edgeApi('/auth/password','finance',{currentPassword:'synthetic-finance-password',newPassword:'finance-new-password'});
+      const financeSession=issue(finance);await edgeApi('/users',financeSession);
+      scoped=false;const auditRows=await pg.query("SELECT action, new_value, previous_value, reason FROM clinxel_pmp.audit_trail WHERE action IN ('ADMIN_PASSWORD_RESET','SELF_PASSWORD_CHANGED')");scoped=true;
+      assert.equal(auditRows.rows.filter((r:any)=>r.action==='ADMIN_PASSWORD_RESET').length,1);
+      assert.equal(auditRows.rows.filter((r:any)=>r.action==='SELF_PASSWORD_CHANGED').length,3);
+      assert.ok(!JSON.stringify(auditRows.rows).includes('personal-password'));
       await edgeApi('/access/users/'+created+'/status','staging',{status:'Suspended'});
       await edgeApi('/users','created',undefined,401);
       assert.equal(await resolveEdgeUser(undefined),null);
