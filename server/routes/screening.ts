@@ -4,7 +4,7 @@ import {getDb,logAudit} from '../db/connection.js';
 import {route} from '../middleware/route.js';
 import {requirePermission} from '../middleware/auth.js';
 import {generateVisitSchedule} from '../services/visitScheduler.js';
-import {allowedSite,checklistComplete,checklistMet,consentVersionAllowed,currentDate,validDate} from '../services/screeningWorkflow.js';
+import {allowedSite,checklistComplete,checklistMet,eligibilityMode,consentVersionAllowed,currentDate,validDate} from '../services/screeningWorkflow.js';
 
 export const screeningRouter=Router();
 const hosted=()=>process.env.PMP_MODE==='edge-staging';
@@ -54,30 +54,40 @@ screeningRouter.post('/participants/:id/consent',requirePermission('create'),rou
   await audit(req,p,'RECORD_CONSENT_EVIDENCE','consent',id,'Pending PI Review');
   res.status(201).json({id});
 }));
-screeningRouter.post('/participants/:id/eligibility',requirePermission('create'),route(async(req,res)=>{
+screeningRouter.post('/participants/:id/eligibility',requirePermission('record_eligibility'),route(async(req,res)=>{
   if(!hosted())return res.status(403).json({error:'Hosted staging workflow only.'});
   const db=getDb(),p=await subject(req);
   if(!p)return res.status(404).json({error:'Participant not found.'});
-  if(!editable(p))return res.status(409).json({error:'Eligibility can only be updated before PI approval.'});
+  const old=await eligibility(String(p.id)),mode=eligibilityMode(p,old);
+  if(!mode)return res.status(409).json({error:'This eligibility record is finalized or not available for entry.'});
+  if(old?.final_status==='Pending PI Confirmation')return res.status(409).json({error:'Checklist already awaits PI review. The PI must return it before editing.'});
   const b=req.body||{},notes=String(b.notes||'').trim(),provisional=Number(p.is_provisional)===1;
   if(!checklistComplete(b.responses)||notes.length>2000||(provisional&&!notes))return res.status(400).json({error:'Record all criterion responses. Provisional pathways require supporting notes.'});
-  const data={protocol:'Clinexel-PMP-001 v2.0',responses:b.responses,notes};
-  const value=JSON.stringify(data),old=await eligibility(String(p.id)),now=new Date().toISOString();
-  if(old?.final_status==='Pending PI Confirmation')return res.status(409).json({error:'Checklist already awaits PI review. The PI must return it before editing.'});
+  if(mode==='Retrospective'&&!notes)return res.status(400).json({error:'Historical documentation requires the source evidence reference and reason for late entry.'});
+  const data={protocol:'Clinexel-PMP-001 v2.0',documentationMode:mode,responses:b.responses,notes};
+  const value=JSON.stringify(data),now=new Date().toISOString();
   const preliminary=checklistMet(b.responses)?'Criteria recorded as met':'Requires PI assessment';
   let id=String(old?.id||'ELG-'+crypto.randomUUID());
   if(old)await db.prepare("UPDATE eligibility_assessments SET criteria_json=?,preliminary_status=?,final_status='Pending PI Confirmation',screen_failure_reason=NULL,confirmed_by=NULL,confirmed_at=NULL,provisional_flag=?,provisional_notes=?,updated_at=? WHERE id=?").run(value,preliminary,provisional?1:0,notes,now,id);
   else await db.prepare("INSERT INTO eligibility_assessments (id,participant_record_id,criteria_json,preliminary_status,final_status,provisional_flag,provisional_notes,created_at,updated_at) VALUES (?,?,?,?,'Pending PI Confirmation',?,?,?,?)").run(id,p.id,value,preliminary,provisional?1:0,notes,now,now);
-  await audit(req,p,'SUBMIT_ELIGIBILITY','eligibility',id,value,'Submitted for PI assessment',old?String(old.criteria_json):undefined);
+  await audit(req,p,mode==='Retrospective'?'SUBMIT_RETROSPECTIVE_ELIGIBILITY':'SUBMIT_ELIGIBILITY','eligibility',id,value,mode==='Retrospective'?'Late documentation; existing enrollment unchanged':'Submitted for PI assessment',old?String(old.criteria_json):undefined);
   res.json({id});
 }));
 screeningRouter.post('/participants/:id/eligibility/review',requirePermission('review'),route(async(req,res)=>{
   if(!hosted()||req.authUser!.role!=='Principal Investigator')return res.status(403).json({error:'Assigned PI required.'});
   const db=getDb(),p=await subject(req);
   if(!p)return res.status(404).json({error:'Participant not found.'});
-  if(!editable(p))return res.status(409).json({error:'Subject is not awaiting eligibility review.'});
-  const e=await eligibility(String(p.id)),c=await latestConsent(String(p.id)),b=req.body||{},decision=String(b.decision||''),reason=String(b.reason||'').trim();
-  if(!e||e.final_status!=='Pending PI Confirmation')return res.status(409).json({error:'A submitted eligibility checklist is required.'});
+  const e=await eligibility(String(p.id)),mode=eligibilityMode(p,e),b=req.body||{},decision=String(b.decision||''),reason=String(b.reason||'').trim();
+  if(!mode||!e||e.final_status!=='Pending PI Confirmation')return res.status(409).json({error:'A submitted eligibility checklist is required.'});
+  if(mode==='Retrospective'){
+    if(!['Retrospective Reviewed','Retrospective Discrepancy','Returned'].includes(decision)||!reason||reason.length>2000||b.source_reviewed!==true)return res.status(400).json({error:'Record the historical documentation decision, source review and reason.'});
+    if(decision==='Retrospective Reviewed'&&(!checklistMet(JSON.parse(String(e.criteria_json)).responses)||Number(p.age)<18))return res.status(409).json({error:'Unmet or unknown criteria must be recorded as a discrepancy or returned for clarification.'});
+    const now=new Date().toISOString();
+    await db.prepare('UPDATE eligibility_assessments SET final_status=?,screen_failure_reason=?,confirmed_by=?,confirmed_at=?,updated_at=? WHERE id=?').run(decision,decision==='Retrospective Discrepancy'?reason:null,req.authUser!.id,now,now,e.id);
+    await audit(req,p,'PI_RETROSPECTIVE_ELIGIBILITY_REVIEW','eligibility',String(e.id),decision,reason,String(e.final_status));
+    return res.json({status:decision});
+  }
+  const c=await latestConsent(String(p.id));
   if(!['Eligible','Screen Failure','Returned'].includes(decision)||!reason||reason.length>2000||b.source_reviewed!==true)return res.status(400).json({error:'Record the PI decision, review confirmation, and reason.'});
   const site=await db.prepare('SELECT * FROM sites WHERE id=?').get(p.site_id);
   const parsed=JSON.parse(String(e.criteria_json));

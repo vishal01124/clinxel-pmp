@@ -8,7 +8,7 @@ import { managementRouter,dynamicDefinitions } from './management.js';
 import { normalizeDefinition } from '../services/protocolForms.js';
 import { screeningRouter } from './screening.js';
 import { FORM_FIELDS, normalizeStagingForm, requiredForms } from '../services/edcWorkflow.js';
-import { ELIGIBILITY_CRITERIA, allowedSite, validDate, currentDate } from '../services/screeningWorkflow.js';
+import { ELIGIBILITY_CRITERIA, eligibilityMode, allowedSite, validDate, currentDate } from '../services/screeningWorkflow.js';
 import { generateVisitSchedule } from '../services/visitScheduler.js';
 import { validateParticipantEditChecks, validateEcrfForm } from '../services/validationEngine.js';
 
@@ -465,6 +465,7 @@ apiRouter.get('/participants/:id/profile', route(async (req: Request, res: Respo
     consents:canPii?consents:consents.map(c=>({...c,lar_name:null,lar_relationship:null,impartial_witness_name:null,signed_document_ref:null})),
     eligibility,
     eligibilityCriteria: ELIGIBILITY_CRITERIA,
+    eligibilityMode: eligibilityMode(participant,eligibility),
     siteApproval,
     visits,
     ecrfForms,

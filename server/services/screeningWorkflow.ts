@@ -36,3 +36,15 @@ export function checklistComplete(responses:unknown):responses is Record<string,
 export function checklistMet(responses:unknown){
   return checklistComplete(responses)&&ELIGIBILITY_CRITERIA.every(c=>responses[c.key]===c.expected);
 }
+
+// A missing checklist on a legacy enrollment can be documented, but never backdated
+// or treated as the prospective eligibility decision that authorized enrollment.
+export function eligibilityMode(p:Record<string,unknown>, e?:Record<string,unknown>|null):'Prospective'|'Retrospective'|null {
+  const open=!e||['Pending PI Confirmation','Returned'].includes(String(e.final_status));
+  if(!open)return null;
+  if(!p.participant_id&&p.status==='Screened')return 'Prospective';
+  if(!p.participant_id)return null;
+  if(!e)return 'Retrospective';
+  try{return JSON.parse(String(e.criteria_json)).documentationMode==='Retrospective'?'Retrospective':null;}
+  catch{return null;}
+}
