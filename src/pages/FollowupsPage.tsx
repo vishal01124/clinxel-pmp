@@ -16,7 +16,7 @@ const TABS = [
   { id: 'completed', label: 'Completed' },
 ];
 
-export const FollowupsPage: React.FC<{ initialFilter?: NavFilter; canEdit?: boolean }> = ({ initialFilter,canEdit=true }) => {
+export const FollowupsPage: React.FC<{ initialFilter?: NavFilter; canEdit?: boolean; canContact?:boolean; baselineOnly?:boolean }> = ({ initialFilter,canEdit=true,canContact=canEdit,baselineOnly=false }) => {
   const [visits, setVisits] = useState<Array<Record<string, any>>>([]);
   const [tab, setTab] = useState(initialFilter?.tab || 'all');
   const [viewMode, setViewMode] = useState<'list' | 'calendar'>('list');
@@ -24,9 +24,11 @@ export const FollowupsPage: React.FC<{ initialFilter?: NavFilter; canEdit?: bool
   const [callVisit, setCallVisit] = useState<Record<string, any> | null>(null);
   const [callForm, setCallForm] = useState({ outcome: 'Connected', notes: '', followup_required: false, next_callback_datetime: '' });
   const [err, setErr] = useState('');
+  const [loading,setLoading]=useState(true);
+  const [search,setSearch]=useState('');
 
   const load = () => {
-    apiFetch<Array<Record<string, any>>>('/api/followups').then(setVisits).catch((e) => setErr(e.message));
+    setLoading(true);setErr('');apiFetch<Array<Record<string, any>>>('/api/followups?visitGroup='+(baselineOnly?'baseline':'followup')).then(setVisits).catch((e) => setErr(e.message)).finally(()=>setLoading(false));
   };
   useEffect(load, []);
 
@@ -35,6 +37,7 @@ export const FollowupsPage: React.FC<{ initialFilter?: NavFilter; canEdit?: bool
   const in30 = new Date(Date.now() + 30 * 86400000).toISOString().split('T')[0];
 
   const filtered = visits.filter((v) => {
+    if(search.trim()&&![v.participant_id,v.screening_id,v.site_code].some(x=>String(x||'').toLowerCase().includes(search.trim().toLowerCase())))return false;
     const done = v.visit_status === 'Completed' || v.visit_status === 'Missed';
     if (tab === 'today') return v.target_date === today && !done;
     if (tab === 'upcoming7') return v.target_date > today && v.target_date <= in7 && !done;
@@ -65,16 +68,15 @@ export const FollowupsPage: React.FC<{ initialFilter?: NavFilter; canEdit?: bool
   const handleMarkMissed = async (visitId: string) => {
     const reason = prompt('Enter reason for missed visit (protocol requires min 2 call attempts):');
     if (!reason) return;
-    await apiFetch(`/api/followups/${visitId}/miss`, { method: 'POST', body: JSON.stringify({ missed_reason: reason }) });
-    load();
+    try{await apiFetch(`/api/followups/${visitId}/miss`, { method: 'POST', body: JSON.stringify({ missed_reason: reason }) });load();}catch(e){setErr((e as Error).message)}
   };
 
   return (
     <div className="space-y-5">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
-          <h2 className="text-lg font-bold text-navy-900">Automatic Follow-up Management (Live-Connected to EDC)</h2>
-          <p className="text-xs text-slate-500">Clicking Start Follow-up opens the exact authoritative Visit eCRF. All dates anchored to Index Implantation Date.</p>
+          <h2 className="text-lg font-bold text-navy-900">{baselineOnly?'Baseline EDC — V0':'Follow-up EDC — V1–V7'}</h2>
+          <p className="text-xs text-slate-500">{baselineOnly?'Open the enrolled participant’s V0 for protocol-based data entry or review. Screening and PI-approved enrollment are completed in Patients & Profile.':'Open the scheduled visit to record or review its EDC. Dates are anchored to the index implantation date.'}</p>
         </div>
         <div className="flex items-center gap-1 bg-white border border-slate-200 rounded-lg p-1">
           <button onClick={() => setViewMode('list')} className={`px-2.5 py-1 rounded text-xs font-semibold flex items-center gap-1 ${viewMode === 'list' ? 'bg-teal-600 text-white' : 'text-slate-600'}`}>
@@ -89,7 +91,7 @@ export const FollowupsPage: React.FC<{ initialFilter?: NavFilter; canEdit?: bool
       {err && <div className="p-3 bg-rose-50 text-rose-700 rounded-lg text-xs">{err}</div>}
 
       <div className="flex gap-1.5 overflow-x-auto pb-1">
-        {TABS.map((t) => (
+        {(baselineOnly?TABS.filter(t=>['all','window','overdue','completed'].includes(t.id)):TABS).map((t) => (
           <button
             key={t.id}
             onClick={() => setTab(t.id)}
@@ -97,11 +99,12 @@ export const FollowupsPage: React.FC<{ initialFilter?: NavFilter; canEdit?: bool
               tab === t.id ? 'bg-navy-900 text-white' : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-100'
             }`}
           >
-            {t.label}
+            {baselineOnly&&t.id==='all'?'All baseline records':t.label}
           </button>
         ))}
       </div>
 
+      <input aria-label="Find participant" className="border rounded-lg px-3 py-2 text-sm w-full max-w-sm" placeholder="Search participant or site code" value={search} onChange={e=>setSearch(e.target.value)}/>
       {viewMode === 'list' ? (
         <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-x-auto">
           <table className="w-full text-left text-xs">
@@ -116,7 +119,7 @@ export const FollowupsPage: React.FC<{ initialFilter?: NavFilter; canEdit?: bool
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {filtered.map((v) => {
+              {filtered.length===0&&<tr><td colSpan={6} className="p-8 text-center text-slate-500">{loading?'Loading assigned records…':baselineOnly?"No enrolled V0 records match this filter. Enroll an approved subject in Patients & Profile first.":"No follow-up visits match this filter."}</td></tr>}{filtered.map((v) => {
                 const isOverdue = v.window_close_date < today && v.visit_status !== 'Completed' && v.visit_status !== 'Missed';
                 return (
                   <tr key={v.id} className="hover:bg-slate-50/80">
@@ -149,15 +152,15 @@ export const FollowupsPage: React.FC<{ initialFilter?: NavFilter; canEdit?: bool
                           onClick={() => setEdcVisitId(v.id)}
                           className="px-2.5 py-1 rounded bg-teal-600 text-white font-semibold hover:bg-teal-700 flex items-center gap-1"
                         >
-                          <Play className="w-3 h-3" /> {canEdit?"Start Follow-up":"Review eCRF"}
+                          <Play className="w-3 h-3" /> {canEdit?(baselineOnly?'Open Baseline EDC':'Start Follow-up'):'Review eCRF'}
                         </button>
-                        <button
-                          disabled={!canEdit} onClick={() => setCallVisit(v)}
+                        {canContact&&!baselineOnly&&<button
+                          onClick={() => setCallVisit(v)}
                           className="px-2.5 py-1 rounded border border-slate-300 bg-white text-slate-700 font-semibold hover:bg-slate-100 flex items-center gap-1"
                         >
                           <PhoneCall className="w-3 h-3" /> Log Call
-                        </button>
-                        {canEdit && v.visit_status !== 'Completed' && v.visit_status !== 'Missed' && (
+                        </button>}
+                        {canContact && !baselineOnly && v.visit_status !== 'Completed' && v.visit_status !== 'Missed' && (
                           <button
                             onClick={() => handleMarkMissed(v.id)}
                             title="Mark Missed"

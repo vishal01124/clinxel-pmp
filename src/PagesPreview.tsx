@@ -9,6 +9,7 @@ const modules: Record<NavSection, { title: string; description: string }> = {
   dashboard: { title: 'Clinical Operations Dashboard', description: 'Study recruitment, disposition, follow-up completion, data quality and safety metrics.' },
   sites: { title: 'Site Master & EC', description: 'Study sites, approvals and enrolment targets.' },
   patients: { title: 'Patients & Profile', description: 'Participant records, eligibility, eCRFs and study disposition.' },
+  baseline: {title:'Baseline EDC (V0)',description:'Protocol-based baseline eCRF for enrolled participants.'},
   followups: { title: 'Auto Follow-ups', description: 'Scheduled visits, follow-up windows, visit eCRFs and call tracking.' },
   queries: { title: 'Query Management', description: 'Data queries, responses, review and closure.' },
   devices: { title: 'Devices & IFU', description: 'Device information and implantation records.' },

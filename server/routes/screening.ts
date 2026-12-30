@@ -23,7 +23,6 @@ function editable(p:Record<string,unknown>){
 }
 function consentOkay(c:Record<string,unknown>|undefined,site:Record<string,unknown>|undefined){
   return Boolean(c&&site&&['Pending PI Review','Verified'].includes(String(c.verification_status))&&Number(c.patient_signed)===1&&
-    Number(c.discussion_documented)===1&&Number(c.questions_opportunity)===1&&Number(c.risks_benefits_explained)===1&&
     String(c.signed_document_ref||'').trim()&&!c.withdrawal_date&&c.ec_reference===site.ec_approval_number&&
     consentVersionAllowed(c.icf_version,site)&&validDate(String(c.consent_datetime).slice(0,10)));
 }
@@ -40,19 +39,24 @@ screeningRouter.post('/participants/:id/consent',requirePermission('create'),rou
   if(!allowedSite(site))return res.status(409).json({error:'Site approval is inactive or expired.'});
   const b=req.body||{}, icf=String(b.icf_version||'').trim(),pis=String(b.pis_version||'').trim(), language=String(b.consent_language||'').trim();
   const date=String(b.consent_date||''), time=String(b.consent_time||''), person=String(b.person_obtaining_consent||'').trim(),ref=String(b.signed_document_ref||'').trim();
-  if(!consentVersionAllowed(icf,site)||!pis||pis.length>60||!language||language.length>60||!validDate(date)||date>currentDate()||!/^([01]\d|2[0-3]):[0-5]\d$/.test(time)||!person||person.length>160||!ref||ref.length>200||b.patient_signed!==true||b.discussion_documented!==true||b.questions_opportunity!==true||b.risks_benefits_explained!==true)
-    return res.status(400).json({error:'Record approved ICF version, PIS version, date/time, language, consent taker, evidence reference and all source attestations.'});
+  const draft=b.status==='Draft';
+  if((b.status!==undefined&&!['Draft','Submitted'].includes(b.status))||icf.length>60||pis.length>60||language.length>60||person.length>160||ref.length>200||
+    (icf&&!consentVersionAllowed(icf,site))||(date&&(!validDate(date)||date>currentDate()))||(time&&!/^([01]\d|2[0-3]):[0-5]\d$/.test(time))||
+    (!draft&&(!icf||!pis||!language||!date||!time||!person||!ref||b.patient_signed!==true)))
+    return res.status(400).json({error:'For submission, record approved ICF/PIS versions, date/time, language, consent taker, signed consent evidence and reference. Drafts may be incomplete.'});
   const approvedLanguages=String(site!.approved_languages||'').split(/[,;\n]/).map(s=>s.trim().toLowerCase()).filter(Boolean);
-  if(!approvedLanguages.includes(language.toLowerCase()))return res.status(400).json({error:'Consent language is not among the recorded approved site languages.'});
-  const dt=date+'T'+time+':00+05:30';
-  if(Date.parse(dt)>Date.now())return res.status(400).json({error:'Consent date/time cannot be in the future.'});
+  if(language&&!approvedLanguages.includes(language.toLowerCase()))return res.status(400).json({error:'Consent language is not among the recorded approved site languages.'});
+  const dt=date&&time?date+'T'+time+':00+05:30':date||'';
+  if(date&&time&&Date.parse(dt)>Date.now())return res.status(400).json({error:'Consent date/time cannot be in the future.'});
   const prior=await latestConsent(String(p.id));
   if(prior?.verification_status==='Pending PI Review')return res.status(409).json({error:'Consent already awaits PI review. Ask the PI to return it for clarification before replacing it.'});
-  const id='CON-'+crypto.randomUUID(),now=new Date().toISOString();
-  await db.prepare(`INSERT INTO consent_records (id,participant_record_id,pis_version,icf_version,ec_reference,consent_language,consent_datetime,person_obtaining_consent,patient_signed,discussion_documented,questions_opportunity,risks_benefits_explained,signed_document_ref,consent_type,verification_status,created_at) VALUES (?,?,?,?,?,?,?,?,1,1,1,1,?,'Paper','Pending PI Review',?)`).run(id,p.id,pis,icf,site!.ec_approval_number,language,dt,person,ref,now);
-  await db.prepare('UPDATE participants SET consent_date=?,updated_at=? WHERE id=?').run(date,now,p.id);
-  await audit(req,p,'RECORD_CONSENT_EVIDENCE','consent',id,'Pending PI Review');
-  res.status(201).json({id});
+  const id=prior?.verification_status==='Draft'?String(prior.id):'CON-'+crypto.randomUUID(),now=new Date().toISOString(),state=draft?'Draft':'Pending PI Review';
+  const values=[pis,icf,site!.ec_approval_number,language,dt,person,b.patient_signed===true?1:0,b.discussion_documented===true?1:0,b.questions_opportunity===true?1:0,b.risks_benefits_explained===true?1:0,ref,state];
+  if(prior?.verification_status==='Draft')await db.prepare("UPDATE consent_records SET pis_version=?,icf_version=?,ec_reference=?,consent_language=?,consent_datetime=?,person_obtaining_consent=?,patient_signed=?,discussion_documented=?,questions_opportunity=?,risks_benefits_explained=?,signed_document_ref=?,verification_status=? WHERE id=?").run(...values,id);
+  else await db.prepare("INSERT INTO consent_records (id,participant_record_id,pis_version,icf_version,ec_reference,consent_language,consent_datetime,person_obtaining_consent,patient_signed,discussion_documented,questions_opportunity,risks_benefits_explained,signed_document_ref,verification_status,consent_type,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,'Paper',?)").run(id,p.id,...values,now);
+  if(!draft)await db.prepare('UPDATE participants SET consent_date=?,updated_at=? WHERE id=?').run(date,now,p.id);
+  await audit(req,p,draft?'SAVE_CONSENT_DRAFT':'RECORD_CONSENT_EVIDENCE','consent',id,state,undefined,prior?String(prior.verification_status):undefined);
+  res.status(201).json({id,status:state});
 }));
 screeningRouter.post('/participants/:id/eligibility',requirePermission('record_eligibility'),route(async(req,res)=>{
   if(!hosted())return res.status(403).json({error:'Hosted staging workflow only.'});

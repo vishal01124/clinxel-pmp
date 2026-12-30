@@ -185,7 +185,7 @@ export const QueriesPage: React.FC<{ initialFilter?: NavFilter;canRespond?:boole
         </div>
       </div>
 
-      {edcVisitId && <EdcModal visitId={edcVisitId} readOnly={!canRespond} onClose={() => setEdcVisitId(null)} onSaved={load} />}
+      {edcVisitId && <EdcModal visitId={edcVisitId} initialForm={selectedQuery?.form_code||undefined} readOnly={!canRespond} onClose={() => setEdcVisitId(null)} onSaved={load} />}
     </div>
   );
 };

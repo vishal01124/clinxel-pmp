@@ -52,6 +52,7 @@ const NAV_GROUPS: Array<{
     label: 'EDC & Follow-up',
     items: [
       { id: 'patients', title: 'Patients & Profile', icon: Users },
+      { id: 'baseline', title: 'Baseline EDC (V0)', icon: ClipboardCheck },
       { id: 'followups', title: 'Auto Follow-ups', icon: CalendarClock },
       { id: 'queries', title: 'Query Management', icon: MessageSquareWarning },
       { id: 'devices', title: 'Devices & IFU (8)', icon: Cpu },

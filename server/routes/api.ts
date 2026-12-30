@@ -570,6 +570,7 @@ apiRouter.get('/followups', route(async (req: Request, res: Response) => {
     JOIN sites s ON s.id = p.site_id
     LEFT JOIN participant_pii pii ON pii.participant_record_id = p.id
     WHERE p.status NOT IN ('Screen Failure')
+    ${req.query.visitGroup==='baseline'?"AND v.visit_number='V0'":req.query.visitGroup==='followup'?"AND v.visit_number<>'V0'":""}
     ORDER BY v.target_date ASC
   `).all());
   res.json(canPii ? rows : rows.map(r=>({...r,initials:'[RESTRICTED]'})));
@@ -672,9 +673,11 @@ apiRouter.get('/visits/:visitId/ecrf', route(async (req: Request, res: Response)
   `).get(visitId));
   if (!visit) return res.status(404).json({ error: 'Visit not found' });
 
-  const forms = (await db.prepare('SELECT * FROM ecrf_forms WHERE visit_id = ?').all(visitId));
+  const allForms = await db.prepare("SELECT * FROM ecrf_forms WHERE visit_id=? OR (participant_record_id=? AND form_code='PMP_RISK_HISTORY_V2' AND visit_id IN (SELECT id FROM visits WHERE participant_record_id=? AND visit_number='V0'))").all(visitId,visit.participant_record_id,visit.participant_record_id);
+  const forms=allForms.filter(f=>f.visit_id===visitId);
+  const baselineHistory=visit.visit_number==='V0'?null:allForms.find(f=>f.form_code==='PMP_RISK_HISTORY_V2'&&f.visit_id!==visitId)||null;
   const queries = (await db.prepare('SELECT * FROM queries WHERE visit_id = ? ORDER BY raised_at DESC').all(visitId));
-  res.json({ visit: req.authUser!.can_access_pii ? visit : {...visit,initials:'[RESTRICTED]'}, forms, queries, definitions: process.env.PMP_MODE==='edge-staging'?await dynamicDefinitions(String(visit.visit_number)):{}, canSign:process.env.PMP_MODE==='edge-staging'&&req.authUser!.role==='Principal Investigator' });
+  res.json({ visit: req.authUser!.can_access_pii ? visit : {...visit,initials:'[RESTRICTED]'}, forms, queries, baselineHistory, requiredForms:requiredForms(String(visit.visit_number),String(visit.visit_mode||'In-clinic')), definitions: process.env.PMP_MODE==='edge-staging'?await dynamicDefinitions(String(visit.visit_number)):{}, canSign:process.env.PMP_MODE==='edge-staging'&&req.authUser!.role==='Principal Investigator' });
 }));
 
 apiRouter.post('/visits/:visitId/ecrf/:formCode', requirePermission('edit'), route(async (req: Request, res: Response) => {
@@ -699,7 +702,9 @@ apiRouter.post('/visits/:visitId/ecrf/:formCode', requirePermission('edit'), rou
     if(!participant?.participant_id)return res.status(409).json({error:'Enrollment is required before EDC entry.'});
     if(!['Draft','Submitted'].includes(status)||!['In-clinic','Telephone','Remote'].includes(visitMode)||!validDate(actualVisitDate)||actualVisitDate>currentDate())return res.status(400).json({error:'Select a valid actual visit date, mode and save status.'});
     const definition=(await dynamicDefinitions(String(visit.visit_number)))[formCode];
-    if(!FORM_FIELDS[formCode]&&!definition)return res.status(400).json({error:'Unknown or unapproved staging form.'});
+    if(!definition&&(!FORM_FIELDS[formCode]||(!existing&&!requiredForms(String(visit.visit_number),visitMode).includes(formCode))))return res.status(400).json({error:'Form is not applicable to this visit. Open the protocol form for this visit.'});
+    if(visit.visit_number==='V0'&&visitMode!=='In-clinic')return res.status(400).json({error:'Protocol Table III: baseline V0 must be in-clinic.'});
+    if(status==='Submitted'&&visitMode==='In-clinic'&&formCode==='VITALS'&&data.ecg_result==='Not Performed')return res.status(400).json({error:'In-clinic ECG is required by Table III. If missing, record a draft and investigate the missing source.'});
     if(visit.pi_signature_status==='Signed')return res.status(423).json({error:'PI-signed visit is read only.'});
     if(!Number.isInteger(expectedVersion)||expectedVersion!==Number(existing?.version||0)||expectedVisitVersion!==Number(visit.version))
       return res.status(409).json({error:'Newer form or visit revision exists. Compare your entry to the latest saved version before retrying.',latest:existing?{version:existing.version,data:JSON.parse(String(existing.data_json))}:null,visitVersion:visit.version});
@@ -799,7 +804,7 @@ apiRouter.post('/visits/:visitId/ecrf/:formCode', requirePermission('edit'), rou
   }
   (await db.prepare(`
     UPDATE visits SET visit_status = ?, actual_visit_date = COALESCE(?, actual_visit_date),
-    visit_mode = COALESCE(?, visit_mode), edc_completion_pct = ?, version=version+1, updated_at = ?
+    visit_mode = COALESCE(?, visit_mode), edc_completion_pct = ?, sdv_status=CASE WHEN sdv_status='Verified' THEN 'Re-verification required' ELSE sdv_status END, version=version+1, updated_at = ?
     WHERE id = ?
   `).run(nextVisitStatus, actualVisitDate || now.split('T')[0], visitMode || null, visitCompletion, now, visitId));
 
@@ -853,13 +858,17 @@ apiRouter.post('/queries', requirePermission('raise_query'), route(async (req: R
   const b = req.body;
   const participant=await db.prepare('SELECT id,site_id FROM participants WHERE id=?').get(b.participant_record_id);
   if(!participant||String(participant.site_id)!==String(b.site_id)) return res.status(404).json({error:'Participant not found at selected site.'});
-  if(b.visit_id&&!await db.prepare('SELECT id FROM visits WHERE id=? AND participant_record_id=?').get(b.visit_id,b.participant_record_id)) return res.status(404).json({error:'Visit not found for participant.'});
+  const linkedVisit=b.visit_id?await db.prepare('SELECT id,visit_number FROM visits WHERE id=? AND participant_record_id=?').get(b.visit_id,b.participant_record_id):null;
+  if(b.visit_id&&!linkedVisit) return res.status(404).json({error:'Visit not found for participant.'});
   if(!String(b.description||'').trim()) return res.status(400).json({error:'Query description required.'});
   let sourceValue=b.original_value||null;
   if(process.env.PMP_MODE==='edge-staging'&&b.field_name){
-    if(!b.visit_id||!b.form_code||!FORM_FIELDS[String(b.form_code)]?.includes(String(b.field_name)))return res.status(400).json({error:'Select a supported form field from this visit.'});
+    if(!linkedVisit||!b.form_code)return res.status(400).json({error:'Select a supported form field from this visit.'});
     const f=await db.prepare('SELECT data_json FROM ecrf_forms WHERE visit_id=? AND form_code=?').get(b.visit_id,b.form_code);
-    sourceValue=f&&Object.hasOwn(JSON.parse(String(f.data_json)),String(b.field_name))?String(JSON.parse(String(f.data_json))[String(b.field_name)]):null;
+    const fields=FORM_FIELDS[String(b.form_code)]||(await dynamicDefinitions(String(linkedVisit.visit_number)))[String(b.form_code)]?.fields.map(x=>x.key);
+    if(!f||!fields?.includes(String(b.field_name)))return res.status(400).json({error:'Select a saved form and supported field from this visit.'});
+    const snapshot=JSON.parse(String(f.data_json));
+    sourceValue=Object.hasOwn(snapshot,String(b.field_name))?String(snapshot[String(b.field_name)]):null;
   }
   const id = 'QRY-'+crypto.randomUUID();
   const now = new Date().toISOString();
@@ -1066,7 +1075,9 @@ apiRouter.post('/sdv/:visitId', requirePermission('verify_sdv'), route(async (re
   const db = getDb();
   const { sdv_status } = req.body;
   const visitId = String(req.params.visitId);
-  if(!await db.prepare('SELECT id FROM visits WHERE id=?').get(visitId)) return res.status(404).json({error:'Visit not found.'});
+  const visit=await db.prepare('SELECT * FROM visits WHERE id=?'+(process.env.PMP_MODE==='edge-staging'?' FOR UPDATE':'')).get(visitId);
+  if(!visit) return res.status(404).json({error:'Visit not found.'});
+  if(process.env.PMP_MODE==='edge-staging'&&sdv_status==='Verified'&&visit.visit_status!=='Completed')return res.status(409).json({error:'Complete and submit the visit before verification.'});
   if(!['Not reviewed','Verified','Discrepancy'].includes(sdv_status)) return res.status(400).json({error:'Invalid SDV status.'});
   (await db.prepare('UPDATE visits SET sdv_status = ?, updated_at = ? WHERE id = ?')
     .run(sdv_status, new Date().toISOString(), visitId));

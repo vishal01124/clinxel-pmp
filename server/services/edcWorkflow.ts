@@ -1,17 +1,17 @@
 // Staging form requirements; study-team CRF sign-off and e-signature validation pending.
 export const FORM_FIELDS:Record<string,string[]>={
  DEMOGRAPHICS:['height_cm','weight_kg','smoking_status','alcohol','physical_activity'],
- VITALS:['systolic_bp','diastolic_bp','pulse_rate','temp_c','resp_rate','ecg_result'],
+ VITALS:['systolic_bp','diastolic_bp','pulse_rate','temp_c','resp_rate','ecg_result','physical_exam_result'],
  MEDICAL_HISTORY:['history_reviewed','cardiac_history','comorbidity_notes'],
  PCI_PROCEDURE:['procedure_date','target_vessel','device_reference','procedure_notes'],
  MEDICATION_REVIEW:['medications_reviewed','antiplatelet_status','medication_notes'],
  LAB_RESULTS:['source_reviewed','laboratory_notes'],
  FOLLOWUP_CLINICAL:['patient_alive','general_wellbeing','assessment_result','abnormal_details','hospitalization_since_last','hospitalization_event_notes','medication_changes','physical_exam_performed','ecg_performed','new_ae_or_mace','safety_event_notes','investigator_remarks'],
 };
-const optional=new Set(['temp_c','resp_rate','comorbidity_notes','procedure_notes','medication_notes','investigator_remarks']);
+const optional=new Set(['comorbidity_notes','procedure_notes','medication_notes','investigator_remarks']);
 const known=(v:unknown)=>v!==undefined&&v!==null&&String(v).trim()!==''&&v!=='Unanswered';
 export function requiredForms(visit:string,mode:string){
- return visit==='V0'?['DEMOGRAPHICS','VITALS','MEDICAL_HISTORY','PCI_PROCEDURE','MEDICATION_REVIEW']:mode==='In-clinic'?['FOLLOWUP_CLINICAL','VITALS']:['FOLLOWUP_CLINICAL'];
+ return visit==='V0'?['DEMOGRAPHICS','VITALS','PMP_RISK_HISTORY_V2','PMP_LESION_PCI_V2','PMP_DISCHARGE_V2','PMP_MEDICATION_DETAIL_V2','PMP_SAFETY_REVIEW_V2']:mode==='In-clinic'?['FOLLOWUP_CLINICAL','VITALS','PMP_MEDICATION_DETAIL_V2','PMP_SAFETY_REVIEW_V2']:['FOLLOWUP_CLINICAL','PMP_MEDICATION_DETAIL_V2','PMP_SAFETY_REVIEW_V2'];
 }
 export function normalizeStagingForm(code:string,raw:Record<string,unknown>,mode:string){
  const fields=FORM_FIELDS[code];

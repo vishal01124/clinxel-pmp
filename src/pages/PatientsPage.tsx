@@ -12,7 +12,7 @@ const PROFILE_TABS = [
   'PI Signatures', 'Audit Trail', 'Study Exit',
 ] as const;
 
-export const PatientsPage: React.FC<{ initialFilter?: NavFilter; canEdit?: boolean;canReview?:boolean }> = ({ initialFilter,canEdit=true,canReview=false }) => {
+export const PatientsPage: React.FC<{ initialFilter?: NavFilter; canEdit?: boolean;canEnterEdc?:boolean;canReview?:boolean }> = ({ initialFilter,canEdit=true,canEnterEdc=canEdit,canReview=false }) => {
   const [patients, setPatients] = useState<Array<Record<string, unknown>>>([]);
   const [sites, setSites] = useState<Array<Record<string, unknown>>>([]);
   const [sitesLoading, setSitesLoading] = useState(true);
@@ -24,6 +24,7 @@ export const PatientsPage: React.FC<{ initialFilter?: NavFilter; canEdit?: boole
   const [activeTab, setActiveTab] = useState<string>(initialFilter?.tab||'Overview');
   const [showRegister, setShowRegister] = useState(false);
   const [openVisitId, setOpenVisitId] = useState<string | null>(null);
+  const [openForm,setOpenForm]=useState<string|undefined>();
   const [regForm, setRegForm] = useState({
     site_id: '',
     full_name: '',
@@ -138,8 +139,11 @@ export const PatientsPage: React.FC<{ initialFilter?: NavFilter; canEdit?: boole
     return matchStatus && matchSearch;
   });
 
-  if (selectedId && profile) {
+  if (selectedId && profile && profile.participant.id===selectedId) {
     const p = profile.participant;
+    const baseline=profile.visits.find((v:any)=>v.visit_number==="V0");
+    const history=profile.ecrfForms.find((f:any)=>f.form_code==="PMP_RISK_HISTORY_V2"&&f.visit_id===baseline?.id);
+    const openFormFor=(code:string)=>{if(baseline){setOpenForm(code);setOpenVisitId(baseline.id);}};
     const pii = profile.pii || {};
     return (
       <div className="space-y-4">
@@ -273,7 +277,9 @@ export const PatientsPage: React.FC<{ initialFilter?: NavFilter; canEdit?: boole
 
           {(activeTab === 'Follow-ups' || activeTab === 'Baseline EDC') && (
             <div className="space-y-3">
-              <div className="font-bold text-sm text-navy-900">Authoritative Visit Schedule & Live eCRF</div>
+              <div className="font-bold text-sm text-navy-900">{activeTab==='Baseline EDC'?'Baseline V0 — Protocol eCRF':'Follow-up visits V1–V7'}</div>
+              {!baseline&&<div className="p-4 rounded-lg bg-amber-50 text-amber-800">V0 is created after PI verifies consent and eligibility and confirms enrollment. <button className="underline font-semibold" onClick={()=>setActiveTab('Screening')}>Open screening workflow</button></div>}
+              {activeTab==='Baseline EDC'&&baseline&&<div className="flex flex-wrap gap-2">{[['DEMOGRAPHICS','Demographics'],['PMP_RISK_HISTORY_V2','Medical & cardiac history'],['PMP_LESION_PCI_V2','PCI & lesions'],['VITALS','Physical exam, vitals & ECG'],['PMP_DISCHARGE_V2','Discharge & lab records'],['PMP_MEDICATION_DETAIL_V2','Medication reconciliation'],['PMP_SAFETY_REVIEW_V2','Safety & endpoints']].map(([code,label])=><button key={code} onClick={()=>openFormFor(code)} className="border border-teal-200 rounded-lg px-3 py-2 text-teal-800 font-semibold hover:bg-teal-50">{label}</button>)}</div>}
               <table className="w-full text-left border-collapse">
                 <thead className="bg-slate-50 border-b">
                   <tr>
@@ -287,7 +293,7 @@ export const PatientsPage: React.FC<{ initialFilter?: NavFilter; canEdit?: boole
                   </tr>
                 </thead>
                 <tbody className="divide-y">
-                  {profile.visits.map((v: any) => (
+                  {profile.visits.filter((v:any)=>activeTab==="Baseline EDC"?v.visit_number==="V0":v.visit_number!=="V0").map((v: any) => (
                     <tr key={v.id}>
                       <td className="p-2 font-semibold">{v.visit_number} — {v.visit_name}</td>
                       <td className="p-2 font-mono">{v.target_date}</td>
@@ -297,7 +303,7 @@ export const PatientsPage: React.FC<{ initialFilter?: NavFilter; canEdit?: boole
                       <td className="p-2">{v.sdv_status} / {v.pi_signature_status}</td>
                       <td className="p-2">
                         <button
-                          onClick={() => setOpenVisitId(v.id)}
+                          onClick={() => {setOpenForm(undefined);setOpenVisitId(v.id);}}
                           className="px-2.5 py-1 rounded bg-teal-600 text-white font-semibold hover:bg-teal-700"
                         >
                           Open Live eCRF
@@ -310,9 +316,13 @@ export const PatientsPage: React.FC<{ initialFilter?: NavFilter; canEdit?: boole
             </div>
           )}
 
+          {['Medical History','Cardiac History','PCI Procedure'].includes(activeTab)&&<div className="space-y-3">
+            <h3 className="font-bold text-sm">{activeTab} — protocol Table V</h3>
+            {baseline?<><button onClick={()=>openFormFor(activeTab==='PCI Procedure'?'PMP_LESION_PCI_V2':'PMP_RISK_HISTORY_V2')} className="bg-teal-600 px-4 py-2 text-white rounded-lg font-semibold">{canEnterEdc?'Open data entry':'Review saved data'}</button>{history&&activeTab!=='PCI Procedure'&&<p className="text-slate-600">Saved structured history: {history.status} · {history.completion_pct}% complete · SDV: {history.sdv_status}</p>}</>:<p className="text-amber-700">Finish approved enrollment to open the V0 eCRF.</p>}
+          </div>}
           {activeTab === 'Medications' && (
             <div className="space-y-2">
-              <div className="font-bold text-sm text-navy-900">Longitudinal Medications & DAPT Tracking</div>
+              <div className="font-bold text-sm text-navy-900">Longitudinal Medications & DAPT Tracking</div>{baseline&&<button className="text-teal-700 font-semibold underline" onClick={()=>openFormFor("PMP_MEDICATION_DETAIL_V2")}>Open baseline medication eCRF</button>}
               {profile.medications.map((m: any) => (
                 <div key={m.id} className="p-3 rounded-lg border border-slate-200 flex justify-between">
                   <div>
@@ -327,7 +337,7 @@ export const PatientsPage: React.FC<{ initialFilter?: NavFilter; canEdit?: boole
 
           {activeTab === 'Lesions' && (
             <div className="space-y-2">
-              <div className="font-bold text-sm text-navy-900">Lesion & Angiographic Characteristics</div>
+              <div className="font-bold text-sm text-navy-900">Lesion & Angiographic Characteristics</div>{baseline&&<button className="text-teal-700 font-semibold underline" onClick={()=>openFormFor("PMP_LESION_PCI_V2")}>Open lesion eCRF</button>}
               {profile.lesions.map((l: any) => (
                 <div key={l.id} className="p-3 rounded-lg border border-slate-200">
                   <div className="font-semibold">{l.lesion_code}: {l.target_vessel} ({l.stenosis_type}, ACC/AHA {l.acc_aha_class})</div>
@@ -381,24 +391,23 @@ export const PatientsPage: React.FC<{ initialFilter?: NavFilter; canEdit?: boole
             </form>
           )}
 
-          {!['Overview', 'Screening', 'Consent', 'Follow-ups', 'Baseline EDC', 'Medications', 'Lesions', 'Implanted Devices', 'Audit Trail', 'Study Exit'].includes(activeTab) && (
-            <div className="p-4 bg-slate-50 rounded-xl border border-slate-200 text-slate-600 space-y-2">
-              <div className="font-bold text-navy-900 flex items-center gap-2">
-                <FileText className="w-4 h-4 text-teal-600" /> {activeTab} Records
-              </div>
-              <div>
-                Linked records for <span className="font-mono font-semibold">{p.participant_id || p.screening_id}</span>:
-                {' '}Queries ({profile.queries.length}), AE/SAE ({profile.adverseEvents.length}), Endpoints ({profile.endpoints.length}),
-                Incident Reports ({profile.incidentReports.length}), Deviations ({profile.deviations.length}),
-                Signatures ({profile.signatures.length}), Documents ({profile.documents.length}).
-              </div>
-            </div>
-          )}
+          {activeTab==='SDV'&&<div className="space-y-2"><h3 className="font-bold text-sm">Source data verification by visit</h3>{profile.visits.map((v:any)=><div key={v.id} className="flex items-center justify-between border rounded-lg p-3"><span>{v.visit_number} — {v.sdv_status}</span><button className="text-teal-700 font-semibold" onClick={()=>{setOpenForm(undefined);setOpenVisitId(v.id);}}>Review eCRF</button></div>)}{!profile.visits.length&&<p className="text-slate-500">No enrolled visits.</p>}</div>}
+          {(['Clinical Events','AE / SAE','Incident Reports','Queries','Documents','Protocol Deviations','PI Signatures'] as string[]).includes(activeTab)&&(()=>{
+            const sections:Record<string,{records:any[];title:(r:any)=>string;detail:(r:any)=>string}>={
+              'Clinical Events':{records:profile.endpoints,title:r=>r.component_type,detail:r=>[r.event_date,r.endpoint_category,r.adjudication_status].filter(Boolean).join(' · ')},
+              'AE / SAE':{records:profile.adverseEvents,title:r=>r.event_term,detail:r=>[r.onset_datetime,r.is_serious?'Serious':'Non-serious',r.safety_review_status].filter(Boolean).join(' · ')},
+              'Incident Reports':{records:profile.incidentReports,title:r=>r.case_number,detail:r=>[r.report_type,r.report_date,r.status].filter(Boolean).join(' · ')},
+              'Queries':{records:profile.queries,title:r=>r.description,detail:r=>[r.form_code,r.field_name,r.status].filter(Boolean).join(' · ')},
+              'Documents':{records:profile.documents,title:r=>r.title,detail:r=>[r.category,r.version,r.verification_status].filter(Boolean).join(' · ')},
+              'Protocol Deviations':{records:profile.deviations,title:r=>r.description,detail:r=>[r.category,r.protocol_section,r.status].filter(Boolean).join(' · ')},
+              'PI Signatures':{records:profile.signatures,title:r=>r.signature_meaning,detail:r=>[r.signer_name,r.signed_at,r.is_valid?'Valid':'Invalidated'].filter(Boolean).join(' · ')},
+            };const section=sections[activeTab];return <div className="space-y-2"><h3 className="font-bold text-sm">{activeTab}</h3>{section.records.map(r=><div key={r.id} className="border rounded-lg p-3"><p className="font-semibold">{section.title(r)}</p><p className="text-slate-500 mt-1">{section.detail(r)}</p>{activeTab==='Queries'&&r.visit_id&&<button className="text-teal-700 underline mt-2" onClick={()=>{setOpenForm(r.form_code||undefined);setOpenVisitId(r.visit_id);}}>Open linked eCRF</button>}</div>)}{!section.records.length&&<p className="text-slate-500">No saved {activeTab.toLowerCase()} records for this participant.</p>}</div>
+          })()}
         </div>
 
         {openVisitId && (
           <EdcModal
-            visitId={openVisitId} readOnly={!canEdit}
+            visitId={openVisitId} initialForm={openForm} readOnly={!canEnterEdc}
             onClose={() => setOpenVisitId(null)}
             onSaved={() => loadProfile(selectedId)}
           />
@@ -509,14 +518,14 @@ export const PatientsPage: React.FC<{ initialFilter?: NavFilter; canEdit?: boole
               <th className="px-4 py-3 font-semibold">Patient (PII Guarded)</th>
               <th className="px-4 py-3 font-semibold">Implant Date</th>
               <th className="px-4 py-3 font-semibold">Queries / AEs</th>
-              <th className="px-4 py-3 font-semibold">Status</th>
+              <th className="px-4 py-3 font-semibold">Status</th><th className="px-4 py-3 font-semibold">EDC</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100">
             {filtered.map((p) => (
               <tr
                 key={String(p.id)}
-                onClick={() => setSelectedId(String(p.id))}
+                onClick={() => {setProfile(null);setSelectedId(String(p.id));setActiveTab(initialFilter?.tab||'Overview');}}
                 className="hover:bg-teal-50/40 cursor-pointer transition-colors"
               >
                 <td className="px-4 py-3">
@@ -540,7 +549,7 @@ export const PatientsPage: React.FC<{ initialFilter?: NavFilter; canEdit?: boole
                     {p.status === 'Active' ? <CheckCircle2 className="w-3 h-3" /> : <Lock className="w-3 h-3" />}
                     {String(p.status)}
                   </span>
-                </td>
+                </td><td className="px-4 py-3"><button className="text-teal-700 font-semibold underline whitespace-nowrap" onClick={e=>{e.stopPropagation();setProfile(null);setSelectedId(String(p.id));setActiveTab(p.participant_id?'Baseline EDC':'Screening');}}>{p.participant_id?'Open V0':'Screening'}</button></td>
               </tr>
             ))}
           </tbody>

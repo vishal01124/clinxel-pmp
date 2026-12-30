@@ -21,6 +21,7 @@ export type NavSection =
   | 'access'
   | 'sites'
   | 'patients'
+  | 'baseline'
   | 'followups'
   | 'queries'
   | 'safety'

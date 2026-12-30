@@ -55,7 +55,7 @@ export function App({onSignOut,onChangePassword,initialSession}: {onSignOut?: ()
   };
 
   if(isHostedStaging&&!currentUser) return <main className="p-8"><p>{error||'Loading authorized workspace…'}</p>{error&&<button onClick={onSignOut} className="mt-3 text-teal-700 underline">Sign out</button>}</main>;
-  const role=currentUser?.role||'', canEdit=!isHostedStaging||role==='Clinical Research Coordinator', canManage=!isHostedStaging||['System Administrator','CRO Project Manager'].includes(role), canQuery=!isHostedStaging||['Clinical Research Associate','Data Manager'].includes(role);
+  const role=currentUser?.role||'', canEdit=!isHostedStaging||role==='Clinical Research Coordinator', canEnterEdc=canEdit||role==='Principal Investigator', canManage=!isHostedStaging||['System Administrator','CRO Project Manager'].includes(role), canQuery=!isHostedStaging||['Clinical Research Associate','Data Manager'].includes(role);
   return (
     <Layout
       activeSection={section}
@@ -72,9 +72,9 @@ export function App({onSignOut,onChangePassword,initialSession}: {onSignOut?: ()
         {section==='management'&&isHostedStaging&&<ManagementPage role={role}/>}
         {section==='access'&&isHostedStaging&&role==='System Administrator'&&<AccessDirectoryPage/>}
         {section === 'sites' && <SitesPage canManage={canManage} />}
-        {section === 'patients' && <PatientsPage initialFilter={filter} canEdit={canEdit} canReview={isHostedStaging&&role==='Principal Investigator'} />}
-        {section === 'followups' && <FollowupsPage initialFilter={filter} canEdit={canEdit} />}
-        {section === 'queries' && <QueriesPage initialFilter={filter} canRespond={canEdit} canManage={canQuery} />}
+        {section === 'patients' && <PatientsPage key={filter?.participantId||filter?.tab||"registry"} initialFilter={filter} canEdit={canEdit} canEnterEdc={canEnterEdc} canReview={isHostedStaging&&role==='Principal Investigator'} />}
+        {section === 'baseline' && <FollowupsPage key='baseline' baselineOnly canEdit={canEnterEdc} canContact={false}/>}{section === 'followups' && <FollowupsPage key='followups' initialFilter={filter} canEdit={canEnterEdc} canContact={canEdit} />}
+        {section === 'queries' && <QueriesPage initialFilter={filter} canRespond={canEnterEdc} canManage={canQuery} />}
         {section === 'safety' && <SafetyPage initialFilter={filter} canEdit={canEdit} />}
         {section === 'devices' && <DevicesPage />}
         {section === 'monitoring' && <MonitoringPage canVerify={!isHostedStaging||role==='Clinical Research Associate'} canSign={!isHostedStaging} />}
