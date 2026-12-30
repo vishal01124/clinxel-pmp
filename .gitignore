@@ -12,3 +12,6 @@ Thumbs.db
 
 .env.*
 !.env.example
+
+# Generated edge bundle (CI generates it from server source).
+supabase/functions/clinxel-api/backend.mjs

@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { once } from 'node:events';
 import { PGlite } from '@electric-sql/pglite';
+import { createEdgeApp } from '../server/edge.js';
+import { resolveEdgeUser } from '../server/middleware/auth.js';
 import { createApp } from '../server/app.js';
 import { closeDatabase, getDb, postgresSql, useTestDatabase, validateClinxelDatabaseUrl, withTransaction } from '../server/db/connection.js';
 import { initSchema } from '../server/db/schema.js';
@@ -10,6 +12,8 @@ import { seedStagingConfiguration } from '../server/db/stagingSeed.js';
 test('database target guard and placeholders', () => {
   assert.throws(() => validateClinxelDatabaseUrl('postgresql://postgres.evtbgljzklntydjgwqtc:[YOUR-DATABASE-PASSWORD]@aws-1-eu-west-2.pooler.supabase.com:5432/postgres'));
   assert.throws(() => validateClinxelDatabaseUrl('postgresql://postgres.wrong:dummy@aws-1-eu-west-2.pooler.supabase.com:5432/postgres'));
+  assert.throws(() => validateClinxelDatabaseUrl('postgresql://postgres.evtbgljzklntydjgwqtc:test@aws-1-eu-west-2.pooler.supabase.com:5432/postgres',true));
+  assert.equal(validateClinxelDatabaseUrl('postgresql://clinxel_edge_runtime.evtbgljzklntydjgwqtc:test@aws-1-eu-west-2.pooler.supabase.com:6543/postgres',true).port,'6543');
   assert.equal(postgresSql("SELECT '?', ?, ?"), "SELECT '?', $1, $2");
 });
 
@@ -77,6 +81,41 @@ test('isolated PostgreSQL schema, API reads, linked write workflows and rollback
     assert.ok(Number((await db.prepare('SELECT COUNT(*) AS n FROM audit_trail').get())?.n)>0);
     const invalid = await fetch(base+'/participants',{headers:{'x-user-id':'does-not-exist'}});
     assert.equal(invalid.status,401);
+    // Only the immutable allowlisted Supabase UUID can enter public hosted staging.
+    const operator = '11111111-1111-4111-8111-111111111111';
+    process.env.PMP_MODE = 'edge-staging';
+    process.env.CLINXEL_STAGING_OPERATOR_ID = operator;
+    process.env.SUPABASE_ANON_KEY = 'sb_publishable_test-key';
+    const originalFetch = globalThis.fetch;
+    const mockAuth = async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith('/auth/v1/user')) {
+        assert.equal(String(input), 'https://evtbgljzklntydjgwqtc.supabase.co/auth/v1/user');
+        const token = new Headers(init?.headers).get('authorization');
+        return Response.json({id:token === 'Bearer staging-token' ? operator : 'other-user', email_confirmed_at:'2026-01-01'});
+      }
+      return originalFetch(input,init);
+    };
+    globalThis.fetch = mockAuth;
+    let edgeServer;
+    try {
+      await db.prepare("INSERT INTO users (id,username,full_name,email,role,organization,can_access_pii,permissions_json,created_at) VALUES (?,?,?,?,?,?,?,?,?)").run(operator,'edge-test','Edge Operator','edge-test@example.invalid','System Administrator','Test',0,'["create","edit"]','2026-01-01');
+      edgeServer = createEdgeApp().listen(0,'127.0.0.1'); await once(edgeServer,'listening');
+      const edgeBase = 'http://127.0.0.1:' + (edgeServer.address() as {port:number}).port + '/clinxel-api';
+      assert.equal((await fetch(edgeBase+'/health')).status,200);
+      assert.equal((await fetch(edgeBase+'/api/users',{headers:{'x-user-id':'USR-01'}})).status,401);
+      assert.equal((await fetch(edgeBase+'/api/users',{headers:{Authorization:'Bearer other-token'}})).status,401);
+      assert.equal((await fetch(edgeBase+'/api/users',{headers:{Authorization:'Bearer staging-token',Origin:'https://example.org'}})).status,403);
+      const secure = await fetch(edgeBase+'/api/users',{headers:{Authorization:'Bearer staging-token','x-user-id':'USR-01'}});
+      assert.equal(secure.status,200);
+      assert.equal((await secure.json()).currentUser.id,operator);
+      assert.equal((await fetch(edgeBase+'/api/auth/switch',{method:'POST',headers:{Authorization:'Bearer staging-token','Content-Type':'application/json'},body:JSON.stringify({userId:'USR-01'})})).status,403);
+      assert.equal((await fetch(edgeBase+'/api/dashboard',{headers:{Authorization:'Bearer staging-token'}})).status,200);
+      assert.equal(await resolveEdgeUser(undefined),null);
+    } finally {
+      globalThis.fetch = originalFetch;
+      delete process.env.PMP_MODE; delete process.env.CLINXEL_STAGING_OPERATOR_ID; delete process.env.SUPABASE_ANON_KEY;
+      if (edgeServer) await new Promise<void>(resolve=>edgeServer!.close(()=>resolve()));
+    }
   } finally {
     if (server) await new Promise<void>(resolve=>server!.close(()=>resolve()));
     await closeDatabase();

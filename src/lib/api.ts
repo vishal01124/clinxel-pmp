@@ -1,3 +1,9 @@
+/// <reference types="vite/client" />
+export const CLINXEL_PROJECT_URL = 'https://evtbgljzklntydjgwqtc.supabase.co';
+export const CLINXEL_EDGE_URL = CLINXEL_PROJECT_URL + '/functions/v1/clinxel-api';
+export const isHostedStaging = import.meta.env.MODE === 'edge-staging';
+let accessToken = '';
+export function setAccessToken(value: string) { accessToken = value; }
 let currentUserId = 'USR-01';
 
 export function setApiUserId(userId: string) {
@@ -9,15 +15,17 @@ export function getApiUserId(): string {
 }
 
 export async function apiFetch<T>(url: string, options?: RequestInit): Promise<T> {
-  const res = await fetch(url, {
+  if (isHostedStaging && !accessToken) throw new Error('Sign in required.');
+  const res = await fetch(isHostedStaging ? CLINXEL_EDGE_URL + url : url, {
     ...options,
     headers: {
       'Content-Type': 'application/json',
-      'x-user-id': currentUserId,
+      ...(isHostedStaging ? { Authorization: 'Bearer ' + accessToken } : { 'x-user-id': currentUserId }),
       ...(options?.headers || {}),
     },
   });
   const data = await res.json().catch(() => ({}));
+  if (isHostedStaging && res.status === 401) { accessToken = ''; window.dispatchEvent(new Event('clinxel-session-expired')); }
   if (!res.ok) {
     throw new Error(data.error || `Request failed (${res.status})`);
   }

@@ -1,0 +1,57 @@
+// Supabase Edge-only entry, bundled by CI. Local Node demo remains unchanged.
+import express from 'express';
+import { apiRouter } from './routes/api.js';
+import { CLINXEL_PROJECT_REF, getDb, initializeDatabase } from './db/connection.js';
+
+const origin = 'https://vishal01124.github.io';
+export function createEdgeApp() {
+  const app = express();
+  app.disable('x-powered-by');
+  app.use((req, res, next) => {
+    res.set('Cache-Control', 'no-store');
+    res.set('X-Content-Type-Options', 'nosniff');
+    res.set('Vary', 'Origin');
+    if (req.headers.origin && req.headers.origin !== origin) {
+      res.status(403).json({error:'Origin not permitted'}); return;
+    }
+    if (req.headers.origin === origin) {
+      res.set('Access-Control-Allow-Origin', origin);
+      res.set('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+      res.set('Access-Control-Allow-Headers', 'authorization, content-type, apikey');
+    }
+    if (req.method === 'OPTIONS') { res.status(204).end(); return; }
+    // The Edge gateway passes the function-name prefix; support local smoke tests too.
+    req.url = req.url.replace(/^\/(?:functions\/v1\/)?clinxel-api(?=\/|$)/, '') || '/';
+    next();
+  });
+  app.get('/health', async (_req, res) => {
+    try {
+      await getDb().prepare('SELECT count(*)::integer AS n FROM study_config').get();
+      res.json({status:'ok', mode:'staging-only', project:CLINXEL_PROJECT_REF});
+    } catch { res.status(503).json({status:'unavailable'}); }
+  });
+  app.get('/config', (_req,res) => {
+    const key = process.env.SUPABASE_ANON_KEY || process.env.CLINXEL_PUBLISHABLE_KEY;
+    let publicKey = Boolean(key?.startsWith('sb_publishable_'));
+    if (key && !publicKey) {
+      try { publicKey = JSON.parse(Buffer.from(key.split('.')[1], 'base64url').toString()).role === 'anon'; }
+      catch { publicKey = false; }
+    }
+    if (!key || !publicKey) { res.status(503).json({error:'Public auth configuration unavailable'}); return; }
+    res.json({projectUrl: 'https://' + CLINXEL_PROJECT_REF + '.supabase.co', publishableKey:key,
+      operatorConfigured: Boolean(process.env.CLINXEL_STAGING_OPERATOR_ID), mode:'staging-only'});
+  });
+  app.use(express.json({limit:'512kb'}));
+  app.use('/api', apiRouter);
+  app.use((_req,res) => {res.status(404).json({error:'Not found'});});
+  app.use((_error: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+    res.status(500).json({error:'CLINXEL operation failed. No change confirmed.'});
+  });
+  return app;
+}
+export function startEdge() {
+  // No production mode, SQLite fallback, migration credential or other project.
+  process.env.PMP_MODE = 'edge-staging';
+  initializeDatabase();
+  createEdgeApp().listen(8000);
+}

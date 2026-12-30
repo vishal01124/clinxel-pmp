@@ -1,0 +1,76 @@
+name: CLINXEL Supabase Edge Backend
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: clinxel-edge-backend
+  cancel-in-progress: false
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: npm run test:postgres
+      - name: Bundle existing API for Supabase Edge
+        run: |
+          npx --no-install esbuild server/edge.ts --bundle --platform=node --format=esm --packages=external --outfile=supabase/functions/clinxel-api/backend.mjs
+          test -s supabase/functions/clinxel-api/backend.mjs
+      - uses: supabase/setup-cli@v1
+        with:
+          version: latest
+      - name: Prepare official Supabase certificate
+        run: |
+          curl --fail --show-error --silent --location --proto '=https' --tlsv1.2 --retry 3 https://supabase-downloads.s3-ap-southeast-1.amazonaws.com/prod/ssl/prod-ca-2021.crt -o "$RUNNER_TEMP/clinxel-ca.crt"
+          openssl x509 -in "$RUNNER_TEMP/clinxel-ca.crt" -noout -checkend 0
+      - name: Check required deployment credentials
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.CLINXEL_SUPABASE_ACCESS_TOKEN }}
+          CLINXEL_DATABASE_URL: ${{ secrets.CLINXEL_DATABASE_URL }}
+        run: |
+          if [ -z "$SUPABASE_ACCESS_TOKEN" ] || [ -z "$CLINXEL_DATABASE_URL" ]; then
+            echo "Missing CLINXEL deployment credentials. Set the two named repository secrets."
+            exit 1
+          fi
+          # Verify the authorized account actually owns/accesses the exact project before changing DB role.
+          curl --fail --silent --show-error --max-time 30 \
+            -H "Authorization: Bearer $SUPABASE_ACCESS_TOKEN" \
+            https://api.supabase.com/v1/projects/evtbgljzklntydjgwqtc \
+            | jq -e '.id == "evtbgljzklntydjgwqtc" or .ref == "evtbgljzklntydjgwqtc"' >/dev/null
+      - name: Provision restricted CLINXEL test runtime
+        env:
+          CLINXEL_DATABASE_URL: ${{ secrets.CLINXEL_DATABASE_URL }}
+          CLINXEL_STAGING_OPERATOR_ID: ${{ secrets.CLINXEL_STAGING_OPERATOR_ID }}
+          PMP_DB_CA_FILE: ${{ runner.temp }}/clinxel-ca.crt
+          CLINXEL_EDGE_SECRET_FILE: ${{ runner.temp }}/clinxel-edge.env
+        run: |
+          umask 077
+          node scripts/provision-edge.mjs
+      - name: Store runtime credentials only in approved project
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.CLINXEL_SUPABASE_ACCESS_TOKEN }}
+        run: |
+          supabase secrets set --project-ref evtbgljzklntydjgwqtc --env-file "$RUNNER_TEMP/clinxel-edge.env"
+          rm -f "$RUNNER_TEMP/clinxel-edge.env"
+      - name: Deploy CLINXEL Edge function
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.CLINXEL_SUPABASE_ACCESS_TOKEN }}
+        run: supabase functions deploy clinxel-api --project-ref evtbgljzklntydjgwqtc --use-api
+      - name: Verify live backend and reject anonymous access
+        run: |
+          url="https://evtbgljzklntydjgwqtc.supabase.co/functions/v1/clinxel-api"
+          curl --fail --silent --show-error --retry 5 --retry-all-errors "$url/health" | jq -e '.status == "ok" and .project == "evtbgljzklntydjgwqtc" and .mode == "staging-only"'
+          code=$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' "$url/api/dashboard" -H 'x-user-id: USR-01')
+          test "$code" = "401"
+          echo 'Live CLINXEL Edge database connection verified; anonymous and spoofed-user access denied.'
+      - name: Clean up temporary credentials
+        if: always()
+        run: rm -f "$RUNNER_TEMP/clinxel-edge.env"

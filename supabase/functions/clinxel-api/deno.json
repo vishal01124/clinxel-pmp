@@ -1,0 +1,6 @@
+{
+  "imports": {
+    "express": "npm:express@4.22.3",
+    "pg": "npm:pg@8.16.3"
+  }
+}

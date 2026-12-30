@@ -1,0 +1,6 @@
+project_id = "evtbgljzklntydjgwqtc"
+
+[functions.clinxel-api]
+# Health and public auth config are anonymous; all clinical API paths independently
+# validate the exact project's user token and allowlisted staging operator.
+verify_jwt = false

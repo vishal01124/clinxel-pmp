@@ -133,7 +133,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onNavigate }) => {
               Clinexel-PMP-001 — Real-Time Clinical Operations Dashboard
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              All metrics are queried live from the SQLite clinical database. Click any card to drill down into filtered records.
+              All metrics are queried from the configured clinical database. Click any card to drill down into filtered records.
             </p>
           </div>
           <div className="w-full md:w-80">

@@ -1,4 +1,4 @@
-import { DatabaseSync } from 'node:sqlite';
+import { createRequire } from 'node:module';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -40,27 +40,28 @@ export function postgresSql(sql: string): string {
     "TRUNC(EXTRACT(EPOCH FROM (CURRENT_TIMESTAMP - q.raised_at::timestamptz)) / 86400)::integer");
 }
 
-export function validateClinxelDatabaseUrl(uri: string): URL {
+export function validateClinxelDatabaseUrl(uri: string, edgeRuntime = false): URL {
   if (!uri || /YOUR-DATABASE-PASSWORD|YOUR-PASSWORD|\[.*?\]/i.test(uri))
     throw new Error('CLINXEL_DATABASE_URL must contain the actual password, not a placeholder.');
   let url: URL;
   try { url = new URL(uri); } catch { throw new Error('Invalid CLINXEL_DATABASE_URL.'); }
-  const isPooler = url.hostname.endsWith('.pooler.supabase.com') && url.username === 'postgres.' + CLINXEL_PROJECT_REF;
-  const isDirect = url.hostname === 'db.' + CLINXEL_PROJECT_REF + '.supabase.co' && url.username === 'postgres';
+  const isPooler = url.hostname === 'aws-1-eu-west-2.pooler.supabase.com' && url.username === (edgeRuntime ? 'clinxel_edge_runtime.' : 'postgres.') + CLINXEL_PROJECT_REF;
+  const isDirect = !edgeRuntime && url.hostname === 'db.' + CLINXEL_PROJECT_REF + '.supabase.co' && url.username === 'postgres';
   if (!['postgres:', 'postgresql:'].includes(url.protocol) || !(isPooler || isDirect) || url.pathname !== '/postgres' ||
-      !url.password || url.port !== '5432')
+      !url.password || url.port !== (edgeRuntime ? '6543' : '5432'))
     throw new Error('Database target is not the approved CLINXEL project/session-pooler. Refusing connection.');
   // Don't let URI parameters override TLS policy or connect to another target.
   url.search = '';
   return url;
 }
 function postgresBackend(uri: string): Backend {
-  const url = validateClinxelDatabaseUrl(uri);
+  const edgeRuntime = process.env.PMP_MODE === 'edge-staging';
+  const url = validateClinxelDatabaseUrl(uri, edgeRuntime);
   const caFile = process.env.PMP_DB_CA_FILE;
   pool = new pg.Pool({
     connectionString: url.toString(),
-    ssl: { rejectUnauthorized: true, ...(caFile ? { ca: fs.readFileSync(caFile, 'utf8') } : {}) },
-    max: 5, connectionTimeoutMillis: 15000, statement_timeout: 30000,
+    ssl: { rejectUnauthorized: true, ...(edgeRuntime ? { ca: Buffer.from(process.env.CLINXEL_EDGE_CA_B64 || '', 'base64').toString('utf8') } : caFile ? { ca: fs.readFileSync(caFile, 'utf8') } : {}) },
+    max: edgeRuntime ? 1 : 5, connectionTimeoutMillis: 15000, statement_timeout: 30000,
   });
   pool.on('error', () => console.error('CLINXEL database pool connection interrupted.'));
   const executor = (client: pg.PoolClient): Executor => ({
@@ -82,14 +83,15 @@ function postgresBackend(uri: string): Backend {
   }
   return {
     kind: 'postgres',
-    query: (sql, values) => use(e => e.query(sql, values), false),
-    exec: (sql) => use(e => e.exec(sql), false),
+    query: (sql, values) => use(e => e.query(sql, values), edgeRuntime),
+    exec: (sql) => use(e => e.exec(sql), edgeRuntime),
     transaction: (fn) => use(fn, true),
     close: async () => { await pool?.end(); },
   };
 }
 function sqliteBackend(): Backend {
   fs.mkdirSync(path.dirname(DB_PATH), { recursive: true });
+  const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite') as typeof import('node:sqlite');
   const db = new DatabaseSync(DB_PATH);
   db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
   // Serialize access so asynchronous request handlers cannot overlap a transaction.
@@ -124,6 +126,12 @@ function sqliteBackend(): Backend {
 
 export function initializeDatabase(): void {
   if (backend) return;
+  if (process.env.PMP_MODE === 'edge-staging') {
+    if (!process.env.CLINXEL_EDGE_DATABASE_URL || !process.env.CLINXEL_EDGE_CA_B64)
+      throw new Error('Restricted edge database configuration missing.');
+    backend = postgresBackend(process.env.CLINXEL_EDGE_DATABASE_URL);
+    return;
+  }
   if (!process.env.CLINXEL_DATABASE_URL && !process.env.DATABASE_URL && process.env.PMP_MODE !== 'local-demo')
     throw new Error('Set CLINXEL_DATABASE_URL, or explicitly set PMP_MODE=local-demo.');
   const uri = process.env.CLINXEL_DATABASE_URL || process.env.DATABASE_URL;

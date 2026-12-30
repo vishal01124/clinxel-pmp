@@ -27,6 +27,8 @@ interface LayoutProps {
   onSwitchUser: (userId: string) => void;
   children: React.ReactNode;
   preview?: boolean;
+  hostedStaging?: boolean;
+  onSignOut?: () => void;
 }
 
 const NAV_GROUPS: Array<{
@@ -77,6 +79,8 @@ export const Layout: React.FC<LayoutProps> = ({
   onSwitchUser,
   children,
   preview = false,
+  hostedStaging = false,
+  onSignOut,
 }) => {
   return (
     <div className="min-h-screen flex bg-slate-50 text-slate-900">
@@ -179,7 +183,7 @@ export const Layout: React.FC<LayoutProps> = ({
                 </span>
               </div>
             )}
-            {preview ? <span className="text-xs font-semibold text-amber-700">Public preview</span> : <div className="flex items-center gap-2">
+            {preview ? <span className="text-xs font-semibold text-amber-700">Public preview</span> : hostedStaging ? <div className="flex items-center gap-2"><span className="text-xs font-semibold text-amber-700">Staging only</span><button className="text-xs px-3 py-1.5 border border-slate-300 rounded-lg" onClick={onSignOut}>Sign out</button></div> : <div className="flex items-center gap-2">
               <label className="text-[11px] font-medium text-slate-500 hidden lg:inline">Active Role:</label>
               <select
                 value={currentUser?.id || 'USR-01'}
@@ -196,7 +200,7 @@ export const Layout: React.FC<LayoutProps> = ({
           </div>
         </header>
 
-        <main className="flex-1 p-6 overflow-y-auto">{children}</main>
+        <main className="flex-1 p-6 overflow-y-auto">{hostedStaging && <div className="mb-4 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900 font-semibold">TEST DATA ONLY — no real patient information or clinical electronic signatures.</div>}{children}</main>
       </div>
     </div>
   );

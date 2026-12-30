@@ -19,8 +19,15 @@ jobs:
           node-version: '24'
           cache: npm
       - run: npm ci
-      - name: Build public frontend preview
-        run: npx --no-install vite build --mode pages --base=/clinxel-pmp/
+      - name: Build frontend in verified deployment mode
+        run: |
+          url="https://evtbgljzklntydjgwqtc.supabase.co/functions/v1/clinxel-api"
+          if curl --fail --silent --show-error --max-time 25 "$url/health" | jq -e '.status == "ok" and .project == "evtbgljzklntydjgwqtc" and .mode == "staging-only"' >/dev/null; then
+            mode=edge-staging
+          else
+            mode=pages
+          fi
+          npx --no-install vite build --mode "$mode" --base=/clinxel-pmp/
       - name: Verify compiled asset paths and no server files
         run: |
           test -f dist/index.html

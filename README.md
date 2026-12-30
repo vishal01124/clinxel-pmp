@@ -72,3 +72,30 @@ certificate file, never disable TLS verification.
   validated signatures/audit, and documented clinical-system validation.
 - GitHub Pages serves static files only; it cannot run this Express backend.
   A separately configured, secured backend host is needed for a live web app.
+
+## Supabase Edge Functions hosted staging (synthetic test data only)
+
+The existing Express routes also have a Supabase Edge entry, `server/edge.ts`.
+GitHub Actions bundles the entry and deploys only the `clinxel-api` function to
+project `evtbgljzklntydjgwqtc`. The runtime uses a dedicated non-owner PostgreSQL
+login with role-specific policies, no delete permissions, and append-only audit
+history. This does **not** implement clinical production authorization, validated
+electronic signatures, MFA enforcement, or compliance validation.
+
+Repository Actions secrets needed (never commit values or paste them into chat):
+- `CLINXEL_DATABASE_URL`: existing approved migration database URL.
+- `CLINXEL_SUPABASE_ACCESS_TOKEN`: short-lived/temporary Supabase account token
+  authorized for this project; revoke it after successful deployment.
+- `CLINXEL_STAGING_OPERATOR_ID`: UUID of a confirmed user created under the
+  CLINXEL project's Authentication Users page. The function fails closed for
+  clinical routes if the UUID is not configured. No public registration or
+  demo user switching is allowed.
+
+Run **CLINXEL Supabase Edge Backend** manually on main. The provisioning job
+refuses a database with existing participant rows, and uses only the dedicated
+clinical schema. It creates/rotates the restricted role and transfers its
+random password as a private Edge secret; this initial-provision workflow is
+not intended for redeployment after adding synthetic participants. The workflow
+checks the live health endpoint and denial of unauthenticated API requests.
+Then rerun **CLINXEL Pages Preview** to build the hosted staging login only if
+the backend health endpoint is verified. The fallback remains a static preview.

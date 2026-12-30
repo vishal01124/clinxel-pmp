@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { apiFetch, setApiUserId } from './lib/api';
+import { apiFetch, setApiUserId, isHostedStaging } from './lib/api';
 import { NavFilter, NavSection, UserAccount } from './types';
 import { Layout } from './components/Layout';
 import { DashboardPage } from './pages/DashboardPage';
@@ -19,7 +19,7 @@ import {
   Phase0Page,
 } from './pages/OperationsPages';
 
-export function App() {
+export function App({onSignOut}: {onSignOut?: () => void} = {}) {
   const [section, setSection] = useState<NavSection>('dashboard');
   const [filter, setFilter] = useState<NavFilter | undefined>(undefined);
   const [users, setUsers] = useState<UserAccount[]>([]);
@@ -38,6 +38,7 @@ export function App() {
   useEffect(loadUsers, []);
 
   const handleSwitchUser = async (userId: string) => {
+    if (isHostedStaging) return;
     setApiUserId(userId);
     await apiFetch('/api/auth/switch', { method: 'POST', body: JSON.stringify({ userId }) }).catch(() => {});
     loadUsers();
@@ -56,6 +57,8 @@ export function App() {
       users={users}
       currentUser={currentUser}
       onSwitchUser={handleSwitchUser}
+      hostedStaging={isHostedStaging}
+      onSignOut={onSignOut}
     >
       <div key={refreshKey}>
         {section === 'dashboard' && <DashboardPage onNavigate={handleNavigate} />}

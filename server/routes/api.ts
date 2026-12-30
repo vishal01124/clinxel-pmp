@@ -19,10 +19,11 @@ function isSiteScopedRole(role: string): boolean {
 apiRouter.get('/users', route(async (req: Request, res: Response) => {
   const db = getDb();
   const rows = (await db.prepare('SELECT id, username, full_name, email, role, organization, status, can_access_pii, permissions_json, delegation_valid_from, delegation_valid_to FROM users ORDER BY id').all());
-  res.json({ users: rows, currentUser: req.authUser });
+  res.json({ users: process.env.PMP_MODE === 'edge-staging' ? rows.filter(row => row.id === req.authUser!.id) : rows, currentUser: req.authUser });
 }));
 
 apiRouter.post('/auth/switch', route(async (req: Request, res: Response) => {
+  if (process.env.PMP_MODE === 'edge-staging') return res.status(403).json({ error: 'Role switching is disabled in hosted staging.' });
   const db = getDb();
   const { userId } = req.body;
   const user = (await db.prepare('SELECT * FROM users WHERE id = ?').get(userId)) as Record<string, unknown> | undefined;
@@ -887,6 +888,7 @@ apiRouter.post('/sdv/:visitId', requirePermission('verify_sdv'), route(async (re
 }));
 
 apiRouter.post('/sign/:visitId', requirePermission('sign'), route(async (req: Request, res: Response) => {
+  if (process.env.PMP_MODE === 'edge-staging') return res.status(403).json({ error: 'Clinical electronic signatures require validation and are disabled in hosted staging.' });
   const db = getDb();
   const visitId = String(req.params.visitId);
   const visit = (await db.prepare('SELECT * FROM visits WHERE id = ?').get(visitId)) as Record<string, unknown> | undefined;
