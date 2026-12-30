@@ -14,6 +14,8 @@ const PROFILE_TABS = [
 export const PatientsPage: React.FC<{ initialFilter?: NavFilter }> = ({ initialFilter }) => {
   const [patients, setPatients] = useState<Array<Record<string, unknown>>>([]);
   const [sites, setSites] = useState<Array<Record<string, unknown>>>([]);
+  const [sitesLoading, setSitesLoading] = useState(true);
+  const [sitesError, setSitesError] = useState('');
   const [search, setSearch] = useState(initialFilter?.search || '');
   const [statusFilter, setStatusFilter] = useState(initialFilter?.status || 'All');
   const [selectedId, setSelectedId] = useState<string | null>(initialFilter?.participantId || null);
@@ -22,7 +24,7 @@ export const PatientsPage: React.FC<{ initialFilter?: NavFilter }> = ({ initialF
   const [showRegister, setShowRegister] = useState(false);
   const [openVisitId, setOpenVisitId] = useState<string | null>(null);
   const [regForm, setRegForm] = useState({
-    site_id: 'SITE-001',
+    site_id: '',
     full_name: '',
     initials: '',
     age: '55',
@@ -42,9 +44,36 @@ export const PatientsPage: React.FC<{ initialFilter?: NavFilter }> = ({ initialF
   });
   const [err, setErr] = useState('');
 
+  // The master contains generated IDs, which are distinct from display site codes.
+  const eligibleSites = (rows: Array<Record<string, unknown>>) =>
+    rows.filter(s => s.status === 'Active' && String(s.ec_approval_number || '').trim());
+  const selectableSites = eligibleSites(sites);
+  const selectedSite = selectableSites.find(s => String(s.id) === regForm.site_id);
+
+  const loadSites = async () => {
+    setSitesLoading(true);
+    setSitesError('');
+    try {
+      const rows = await apiFetch<Array<Record<string, unknown>>>('/api/sites');
+      const eligible = eligibleSites(rows);
+      setSites(rows);
+      setRegForm(previous => ({
+        ...previous,
+        site_id: eligible.some(s => String(s.id) === previous.site_id)
+          ? previous.site_id
+          : eligible.length === 1 ? String(eligible[0].id) : '',
+      }));
+    } catch (e: unknown) {
+      setSites([]);
+      setRegForm(previous => ({ ...previous, site_id: '' }));
+      setSitesError(e instanceof Error ? e.message : 'Failed to load study sites');
+    } finally {
+      setSitesLoading(false);
+    }
+  };
   const loadList = () => {
-    apiFetch<Array<Record<string, unknown>>>('/api/participants').then(setPatients).catch((e) => setErr(e.message));
-    apiFetch<Array<Record<string, unknown>>>('/api/sites').then(setSites).catch(() => {});
+    void loadSites().then(() => apiFetch<Array<Record<string, unknown>>>('/api/participants'))
+      .then(setPatients).catch((e) => setErr(e.message));
   };
 
   const loadProfile = (id: string) => {
@@ -61,10 +90,14 @@ export const PatientsPage: React.FC<{ initialFilter?: NavFilter }> = ({ initialF
   const handleRegister = async (e: React.FormEvent) => {
     e.preventDefault();
     setErr('');
+    if (sitesLoading || !selectedSite) {
+      setErr('Select an active study site with EC approval before registration.');
+      return;
+    }
     try {
       const res = await apiFetch<{ id: string }>('/api/participants', {
         method: 'POST',
-        body: JSON.stringify({ ...regForm, status: regForm.consent_date ? 'Enrolled' : 'Screened' }),
+        body: JSON.stringify({ ...regForm, site_id: String(selectedSite.id), status: regForm.consent_date ? 'Enrolled' : 'Screened' }),
       });
       setShowRegister(false);
       loadList();
@@ -393,11 +426,19 @@ export const PatientsPage: React.FC<{ initialFilter?: NavFilter }> = ({ initialF
 
       {showRegister && (
         <form onSubmit={handleRegister} className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
-          <select value={regForm.site_id} onChange={(e) => setRegForm({ ...regForm, site_id: e.target.value })} className="border rounded-lg px-3 py-2">
-            {sites.map((s) => (
-              <option key={String(s.id)} value={String(s.id)}>{String(s.site_code)} — {String(s.hospital_name)} ({String(s.status)})</option>
-            ))}
-          </select>
+          <div className="space-y-1">
+            <label htmlFor="register-study-site" className="text-[10px] text-slate-500">Study Site</label>
+            <select id="register-study-site" required value={regForm.site_id} disabled={sitesLoading || selectableSites.length === 0}
+              onChange={(e) => setRegForm(previous => ({ ...previous, site_id: e.target.value }))}
+              className="w-full border rounded-lg px-3 py-2 disabled:bg-slate-100">
+              <option value="">{sitesLoading ? 'Loading study sites…' : sitesError ? 'Unable to load study sites' : selectableSites.length === 0 ? 'No active site with EC approval' : 'Select study site'}</option>
+              {selectableSites.map((s) => (
+                <option key={String(s.id)} value={String(s.id)}>{String(s.site_code)} — {String(s.hospital_name)} ({String(s.status)})</option>
+              ))}
+            </select>
+            {sitesError && <div className="text-rose-700">{sitesError} <button type="button" onClick={() => void loadSites()} className="underline font-semibold">Retry</button></div>}
+            {selectedSite && <div className="text-slate-600"><span className="font-semibold">PI:</span> {String(selectedSite.pi_name || 'Not recorded')}</div>}
+          </div>
           <input required placeholder="Full Name (Restricted PII)" value={regForm.full_name} onChange={(e) => setRegForm({ ...regForm, full_name: e.target.value })} className="border rounded-lg px-3 py-2" />
           <input required placeholder="Initials (e.g. R.S.K.)" value={regForm.initials} onChange={(e) => setRegForm({ ...regForm, initials: e.target.value })} className="border rounded-lg px-3 py-2" />
           <input required type="number" placeholder="Age (>=18)" value={regForm.age} onChange={(e) => setRegForm({ ...regForm, age: e.target.value })} className="border rounded-lg px-3 py-2" />
@@ -425,7 +466,7 @@ export const PatientsPage: React.FC<{ initialFilter?: NavFilter }> = ({ initialF
           </label>
           <div className="flex justify-end gap-2">
             <button type="button" onClick={() => setShowRegister(false)} className="px-3 py-1.5 border rounded-lg">Cancel</button>
-            <button type="submit" className="px-4 py-1.5 bg-teal-600 text-white rounded-lg font-semibold">Register & Generate Schedule</button>
+            <button type="submit" disabled={sitesLoading || !selectedSite} className="px-4 py-1.5 bg-teal-600 text-white rounded-lg font-semibold disabled:opacity-50 disabled:cursor-not-allowed">Register & Generate Schedule</button>
           </div>
         </form>
       )}
