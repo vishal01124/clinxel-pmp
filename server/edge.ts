@@ -51,7 +51,8 @@ export function createEdgeApp() {
 }
 export function startEdge() {
   // No production mode, SQLite fallback, migration credential or other project.
-  process.env.PMP_MODE = 'edge-staging';
+  // The Edge bundle pins this mode at build time. Never mutate Deno's read-only environment.
+  if (process.env.PMP_MODE !== 'edge-staging') throw new Error('CLINXEL Edge requires staging mode.');
   initializeDatabase();
   createEdgeApp().listen(8000);
 }
