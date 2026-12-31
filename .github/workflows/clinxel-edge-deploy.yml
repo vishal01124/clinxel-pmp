@@ -100,7 +100,7 @@ jobs:
       - name: Verify live backend and reject anonymous access
         run: |
           url="https://evtbgljzklntydjgwqtc.supabase.co/functions/v1/clinxel-api"
-          curl --fail --silent --show-error --retry 5 --retry-all-errors "$url/health" | jq -e '.status == "ok" and .project == "evtbgljzklntydjgwqtc" and .mode == "staging-only" and .workspaceAccessVersion == 1 and .clinicalWorkflowVersion == 8 and .managementWorkflowVersion == 3 and .performanceVersion == 1 and .portalWorkflowVersion == 2 and .enterpriseVersion == 2 and .platformVersion == 1 and .platformWorklistVersion == 1 and .platformClinicalVersion == 1'
+          curl --fail --silent --show-error --retry 5 --retry-all-errors "$url/health" | jq -e '.status == "ok" and .project == "evtbgljzklntydjgwqtc" and .mode == "staging-only" and .workspaceAccessVersion == 1 and .clinicalWorkflowVersion == 9 and .managementWorkflowVersion == 3 and .performanceVersion == 1 and .portalWorkflowVersion == 2 and .enterpriseVersion == 2 and .platformVersion == 1 and .platformWorklistVersion == 1 and .platformClinicalVersion == 1'
           curl --fail --silent --show-error "$url/config" | jq -e '.projectUrl == "https://evtbgljzklntydjgwqtc.supabase.co" and .operatorConfigured == true and .mode == "staging-only"' >/dev/null
           code=$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' "$url/api/dashboard" -H 'x-user-id: USR-01')
           test "$code" = "401"

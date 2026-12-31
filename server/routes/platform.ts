@@ -41,7 +41,7 @@ async function profile(a:Actor){
  need(op(a)||companies.length||grants.length,'No platform delegation. Ask your sponsor administrator.',403);
  const first=companies[0]||grants[0];
  const portals=[...new Set([...(op(a)||companies.length?['sponsor']:[]),...grants.map(x=>editors.includes(String(x.role))?'site':'cro')])];
- return {currentUser:{id:a.id,full_name:first?.full_name||'Platform administrator',email:first?.email||'',role:op(a)?'System Administrator':companies.length?'Sponsor':editors.includes(String(first?.role))?'Clinical Research Coordinator':'Clinical Research Associate',organization:'CLINXEL Platform',passwordChangeRequired:a.passwordChangeRequired},users:[],portals,operator:op(a),memberships:companies,grants};
+ return {currentUser:{id:a.id,full_name:first?.full_name||'Platform administrator',email:first?.email||'',role:op(a)?'System Administrator':companies.length?'Sponsor':editors.includes(String(first?.role))?'Clinical Research Coordinator':'Clinical Research Associate',organization:'Lotus Solution',passwordChangeRequired:a.passwordChangeRequired},users:[],portals,operator:op(a),memberships:companies,grants};
 }
 platformRouter.get('/session',endpoint(async(a,req)=>{const p=await profile(a);if(req.query.portal)need(p.portals.includes(String(req.query.portal)),'This account belongs to a different portal.');return p},true));
 const authBase='https://'+CLINXEL_PROJECT_REF+'.supabase.co/auth/v1';
@@ -94,6 +94,24 @@ platformRouter.post('/studies',endpoint(async(a,req)=>{
  const studyId=id();await db().prepare('INSERT INTO '+S+'studies(id,sponsor_id,code,title,protocol_version,protocol_reference,target,created_by) VALUES (?,?,?,?,?,?,?,?)').run(studyId,company,c,title,version,ref,Number(b.target),a.id);
  await log(a,studyId,null,'CREATE_STUDY',studyId,ref);return {id:studyId};
 }));
+platformRouter.post('/studies/:id/title',endpoint(async(a,req)=>{
+ const sid=String(req.params.id),b=req.body||{},st=await study(sid,true);need(await admin(sid));need(['Draft','Active'].includes(String(st.status)),'Study locked.',423);
+ const title=txt(b.title,160),reason=txt(b.reason,500);need(title&&reason,'Study title and reason required.',400);need(st.title===b.expectedTitle,'Study name changed. Reload before editing.',409);
+ if(title!==st.title){await db().prepare('UPDATE '+S+'studies SET title=? WHERE id=?').run(title,sid);await log(a,sid,null,'STUDY_TITLE_UPDATED',sid,JSON.stringify({previous:st.title,next:title,reason}));}return {ok:true};
+}));
+async function attachStudyCro(a:Actor,sid:string,sponsorId:string,croId:string){
+ need(await one('companies','id=? AND kind=? AND owner_sponsor_id=?',croId,'CRO',sponsorId),'CRO not authorized for this sponsor.',400);
+ if(!await one('study_cros','study_id=? AND cro_id=?',sid,croId)){
+  await db().prepare('INSERT INTO '+S+'study_cros(study_id,cro_id,created_by) VALUES (?,?,?)').run(sid,croId,a.id);
+  await log(a,sid,null,'ATTACH_STUDY_CRO',croId);
+ }
+}
+platformRouter.post('/studies/:id/cros',endpoint(async(a,req)=>{
+ const sid=String(req.params.id),b=req.body||{},st=await study(sid,true);need(await admin(sid));need(['Draft','Active'].includes(String(st.status)),'Study locked.',423);
+ let croId=txt(b.cro_id,36);
+ if(!croId){const c=code(b.code),name=txt(b.name,160);need(c&&name,'Select existing CRO or enter a unique CRO code and name.',400);need(!await one('companies','code=?',c),'Company code already exists.',409);croId=id();await db().prepare("INSERT INTO "+S+"companies(id,code,name,kind,owner_sponsor_id,created_by) VALUES (?,?,?,'CRO',?,?)").run(croId,c,name,st.sponsor_id,a.id);}
+ await attachStudyCro(a,sid,String(st.sponsor_id),croId);return {id:croId};
+}));
 platformRouter.get('/studies/:id',endpoint(async(a,req)=>{
  const sid=String(req.params.id),st=await study(sid);
  const isAdmin=await admin(sid),sponsor=await can('sponsor_view',sid),grants=await all('study_users','study_id=? AND user_id=? AND active AND valid_to>=CURRENT_DATE',[sid,a.id]);
@@ -106,12 +124,15 @@ platformRouter.get('/studies/:id',endpoint(async(a,req)=>{
  const breakdown=await db().prepare(`SELECT kind,status,count(*)::int AS count FROM ${S}operations WHERE study_id=? GROUP BY kind,status ORDER BY kind,status`).all(sid);
  const finance=await db().prepare(`SELECT site_id,currency,COALESCE(sum(amount) FILTER(WHERE kind='budget' AND status='Approved'),0)::float8 AS budget,COALESCE(sum(amount) FILTER(WHERE kind='invoice' AND status='Approved'),0)::float8 AS invoiced,COALESCE(sum(amount) FILTER(WHERE kind='invoice' AND paid_at IS NOT NULL),0)::float8 AS paid FROM ${S}operations WHERE study_id=? AND kind IN ('budget','invoice') GROUP BY site_id,currency`).all(sid);
  const members=isAdmin?await all('study_users','study_id=?',[sid],'full_name'):grants;
- if(req.query.view==='overview')return {study:st,isAdmin,sponsor,grants,sites,forms,members,stats,siteStats,operationsStats,overdue,trend,breakdown,finance};
+ const availableCros=sponsor?await all('companies',"kind='CRO' AND owner_sponsor_id=?",[st.sponsor_id],'name'):[];
+ const croLinks=sponsor?await all('study_cros','study_id=?',[sid]):[];
+ const studyCros=availableCros.filter(c=>croLinks.some(link=>link.cro_id===c.id));
+ if(req.query.view==='overview')return {study:st,isAdmin,sponsor,grants,sites,forms,members,availableCros,studyCros,stats,siteStats,operationsStats,overdue,trend,breakdown,finance};
  const operations=await db().prepare('SELECT id,study_id,site_id,title,kind,reference,details,due_date,status,revision,amount,currency,paid_at,payment_reference,file_name,file_hash,created_by,updated_at FROM '+S+'operations WHERE study_id=? ORDER BY updated_at DESC LIMIT 500').all(sid);
  const subjects=sponsor?[]:await db().prepare('SELECT id,study_id,site_id,code,status,submitted_count,verified_count,open_queries,created_at FROM '+S+'subjects WHERE study_id=? ORDER BY created_at DESC LIMIT 500').all(sid);
  const entries=sponsor?[]:await db().prepare('SELECT id,study_id,site_id,subject_id,form_id,revision,status,verified,updated_at FROM '+S+'entries WHERE study_id=? ORDER BY updated_at DESC LIMIT 1000').all(sid);
  const queries=sponsor?[]:await all('queries','study_id=?',[sid],'updated_at DESC');
- return {study:st,isAdmin,sponsor,grants,sites,forms,subjects,entries,queries,operations,members,stats,siteStats,operationsStats,overdue,trend,breakdown,finance,audit:await db().prepare('SELECT '+auditProjection(sponsor)+' FROM '+S+'audit WHERE study_id=? ORDER BY created_at DESC,id LIMIT 100').all(sid)};
+ return {study:st,isAdmin,sponsor,grants,sites,forms,subjects,entries,queries,operations,members,availableCros,studyCros,stats,siteStats,operationsStats,overdue,trend,breakdown,finance,audit:await db().prepare('SELECT '+auditProjection(sponsor)+' FROM '+S+'audit WHERE study_id=? ORDER BY created_at DESC,id LIMIT 100').all(sid)};
 }));
 
 const subjectCols='id,study_id,site_id,code,status,submitted_count,verified_count,open_queries,created_at';
@@ -181,10 +202,23 @@ platformRouter.post('/studies/:id/sites',endpoint(async(a,req)=>{
  const sid=String(req.params.id),b=req.body||{},st=await study(sid,true);need(await admin(sid));need(['Draft','Active'].includes(String(st.status)),'Study locked.',423);
  const c=code(b.code),hospital=txt(b.hospital,160),pi=txt(b.pi_name,120),ec=txt(b.ec_reference,200),cro=txt(b.cro_id,36)||null,status=b.status==='Active'?'Active':'Pending';
  need(c&&hospital&&pi&&whole(b.target)&&(status!=='Active'||ec),'Complete site code, hospital, PI, target and approval reference for active site.',400);
- if(cro)need(await one('companies','id=? AND kind=? AND owner_sponsor_id=?',cro,'CRO',st.sponsor_id),'CRO not authorized for this sponsor.',400);
+ if(cro)await attachStudyCro(a,sid,String(st.sponsor_id),cro);
  need(!await one('sites','study_id=? AND code=?',sid,c),'Site code exists in this study.',409);
  const siteId=id();await db().prepare('INSERT INTO '+S+'sites(id,study_id,cro_id,code,hospital,pi_name,ec_reference,target,status) VALUES (?,?,?,?,?,?,?,?,?)').run(siteId,sid,cro,c,hospital,pi,ec,Number(b.target),status);
  await log(a,sid,siteId,'CREATE_SITE',siteId);return {id:siteId};
+}));
+platformRouter.post('/studies/:id/sites/:site/configuration',endpoint(async(a,req)=>{
+ const sid=String(req.params.id),siteId=String(req.params.site),b=req.body||{},st=await study(sid,true);need(await admin(sid));need(['Draft','Active'].includes(String(st.status)),'Study locked.',423);
+ const row=await one('sites','study_id=? AND id=?',sid,siteId);need(row,'Site not found.',404);
+ const ec=txt(b.ec_reference,200),cro=txt(b.cro_id,36)||null,reason=txt(b.reason,500);
+ need(reason&&(row.status!=='Active'||ec),'Reason and EC approval code for active site required.',400);
+ need((row.cro_id||null)===(b.expectedCroId||null)&&String(row.ec_reference||'')===String(b.expectedEcReference||''),'Site details changed. Reload before editing.',409);
+ if(cro!==row.cro_id){
+  need(!await one('study_users',"study_id=? AND site_id=? AND role NOT IN ('PI','CRC')",sid,siteId),'CRO cannot be reassigned after CRO staff have been delegated; controlled access migration is required.',409);
+  if(cro)await attachStudyCro(a,sid,String(st.sponsor_id),cro);
+ }
+ await db().prepare('UPDATE '+S+'sites SET cro_id=?,ec_reference=? WHERE study_id=? AND id=?').run(cro,ec,sid,siteId);
+ await log(a,sid,siteId,'SITE_CONFIGURATION_UPDATED',siteId,JSON.stringify({previous:{cro:row.cro_id,ec:row.ec_reference},next:{cro,ec},reason}));return {ok:true};
 }));
 platformRouter.post('/studies/:id/sites/:site/status',endpoint(async(a,req)=>{
  const sid=String(req.params.id),b=req.body||{},siteId=String(req.params.site);need(await admin(sid));const st=await study(sid,true);need(['Draft','Active'].includes(String(st.status)),'Study locked.',423);

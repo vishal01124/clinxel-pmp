@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState, useRef } from 'react';
 import { X, Save, AlertCircle, CheckCircle2, ShieldAlert } from 'lucide-react';
 import { apiFetch,ApiError,isHostedStaging } from '../lib/api';
 
@@ -79,7 +79,9 @@ export const EdcModal: React.FC<EdcModalProps> = ({ visitId, onClose, onSaved,re
   const [previousForms,setPreviousForms]=useState<any[]>([]),[repeatGroups,setRepeatGroups]=useState<Record<string,typeof FORM_DEFS>>({}),[canVerify,setCanVerify]=useState(false),[canQuery,setCanQuery]=useState(false);
   const [pendingData,setPendingData]=useState<Record<string,Record<string,any>>>({}),[reopenReason,setReopenReason]=useState(''),[review,setReview]=useState<{field:string;action:'Verified'|'Discrepancy'|'Query'}|null>(null),[reviewReason,setReviewReason]=useState('');
   const [requiredCodes,setRequiredCodes]=useState<string[]>([]);
-  const [canSign,setCanSign]=useState(false),[password,setPassword]=useState(''),[confirmSignature,setConfirmSignature]=useState(false);
+  const [canSign,setCanSign]=useState(false),[canRespond,setCanRespond]=useState(false),[confirmSignature,setConfirmSignature]=useState(false);
+  const passwordInput=useRef<HTMLInputElement>(null),saveGuard=useRef(false);
+  const [attestFeedback,setAttestFeedback]=useState(''),[queryReply,setQueryReply]=useState<{id:string;text:string}|null>(null);
   const allDefs={...FORM_DEFS,...definitions};
   const [loading, setLoading] = useState(true);
   const [visit, setVisit] = useState<Record<string, unknown> | null>(null);
@@ -110,9 +112,9 @@ export const EdcModal: React.FC<EdcModalProps> = ({ visitId, onClose, onSaved,re
       const res = await apiFetch<{
         visit: Record<string, unknown>;
         forms: Array<Record<string, unknown>>;
-        queries: Array<Record<string, unknown>>; definitions?:typeof FORM_DEFS;canSign?:boolean;baselineHistory?:any;requiredForms?:string[];previousForms?:any[];repeatGroups?:Record<string,typeof FORM_DEFS>;canVerify?:boolean;canQuery?:boolean;
+        queries: Array<Record<string, unknown>>; definitions?:typeof FORM_DEFS;canSign?:boolean;baselineHistory?:any;requiredForms?:string[];previousForms?:any[];repeatGroups?:Record<string,typeof FORM_DEFS>;canVerify?:boolean;canQuery?:boolean;canRespond?:boolean;
       }>(`/api/visits/${visitId}/ecrf`);
-      setVisit(res.visit);setPreviousForms(res.previousForms||[]);setRepeatGroups(res.repeatGroups||{});setCanVerify(!!res.canVerify);setCanQuery(!!res.canQuery);setPendingData({});setDefinitions(res.definitions||{});setCanSign(!!res.canSign);setBaselineHistory(res.baselineHistory||null);setRequiredCodes(res.requiredForms||[]);
+      setVisit(res.visit);setPreviousForms(res.previousForms||[]);setRepeatGroups(res.repeatGroups||{});setCanVerify(!!res.canVerify);setCanQuery(!!res.canQuery);setCanRespond(!!res.canRespond);setPendingData({});setDefinitions(res.definitions||{});setCanSign(!!res.canSign);setBaselineHistory(res.baselineHistory||null);setRequiredCodes(res.requiredForms||[]);
       setForms(res.forms);
       setQueries(res.queries);
       setVisitMode(res.visit.visit_number==='V0'?'In-clinic':String(res.visit.visit_mode||'Telephone'));
@@ -136,7 +138,7 @@ export const EdcModal: React.FC<EdcModalProps> = ({ visitId, onClose, onSaved,re
   };
 
   const handleSave=async(submitStatus:'Draft'|'Submitted')=>{
-    if(readOnly||saving||loading||!visit||conflict||visit.pi_signature_status==='Signed'||visit.freeze_status==='Frozen'||visit.lock_status==='Locked')return;
+    if(readOnly||saveGuard.current||saving||loading||!visit||conflict||visit.pi_signature_status==='Signed'||visit.freeze_status==='Frozen'||visit.lock_status==='Locked')return;
     if(isHostedStaging&&(!actualDate||actualDate>today)){setFeedback({type:'err',msg:!actualDate?'Select the actual visit/contact date.':'Actual visit date cannot be in the future.'});return;}
     let codes=[...editedCodes];
     // An existing saved draft may be submitted without retyping it. Unedited
@@ -151,23 +153,23 @@ export const EdcModal: React.FC<EdcModalProps> = ({ visitId, onClose, onSaved,re
       setFeedback({type:'err',msg:'Submitted form corrections must be submitted with a reason. Use Submit & Sync.'});return;
     }
     if(isHostedStaging&&needsReason&&!correctionReason.trim()){setFeedback({type:'err',msg:'Enter a correction reason for changes to submitted data or visit date.'});return;}
-    setSaving(true);setFeedback(null);
+    saveGuard.current=true;setSaving(true);setFeedback(null);setAttestFeedback('');
     try{
       const entries=codes.map(code=>({formCode:code,formName:allDefs[code]?.title||code,data:pendingData[code]??savedDataFor(code),status:submitStatus,expectedVersion:Number(existingFor(code)?.version||0)}));
       const metadata={visitMode,actualVisitDate:actualDate,correctionReason:correctionReason.trim()||undefined,expectedVisitVersion:Number(visit.version)};
-      const res=await apiFetch<{ok:boolean;formsSaved?:number;completionPct:number;visitCompletion?:number;findings:Array<{severity:string;message:string;field?:string}>}>(
+      const res=await apiFetch<{ok:boolean;formsSaved?:number;completionPct:number;visitCompletion?:number;clearedQueries?:number;findings:Array<{severity:string;message:string;field?:string}>}>(
         '/api/visits/'+visitId+'/ecrf/'+(isHostedStaging?'batch':activeForm),
         {method:'POST',body:JSON.stringify(isHostedStaging?{...metadata,forms:entries}:{...metadata,...entries[0]})});
       const warns=res.findings.filter(f=>f.severity!=='error');
       const dateWarning=warns.some(f=>f.field==='actual_visit_date');
       setPendingData({});setCorrectionReason('');const refreshed=await loadData(activeForm);onSaved();
       if(!refreshed){setConflict({});setFeedback({type:'ok',msg:'Changes saved. Reload the visit to see the latest saved version before editing again.'});return;}
-      setFeedback({type:'ok',msg:(res.formsSaved===0?'Visit date/details saved.':(submitStatus==='Submitted'?'Data entry submitted successfully.':'Draft saved successfully.')+' '+(res.formsSaved??1)+' form(s) saved.')+(dateWarning?' Actual visit date saved outside the window; CRA review flagged.':warns.length?' '+warns.length+' edit-check warning(s)/query(s).':'')});
+      setFeedback({type:'ok',msg:(res.formsSaved===0?'Visit date/details saved.':(submitStatus==='Submitted'?'Data entry submitted successfully.':'Draft saved successfully.')+' '+(res.formsSaved??1)+' form(s) saved.')+(res.clearedQueries?' '+res.clearedQueries+' automatic vital range query(s) cleared.':'')+(dateWarning?' Actual visit date saved outside the window; CRA review flagged.':warns.length?' '+warns.length+' edit-check warning(s)/query(s).':'')});
     }catch(e:unknown){
       if(e instanceof ApiError&&e.details?.formCode)setActiveForm(String(e.details.formCode));
       if(e instanceof ApiError&&e.status===409&&'visitVersion' in e.details)setConflict(e.details);
       setFeedback({type:'err',msg:(e instanceof ApiError&&e.details?.formCode?(allDefs[String(e.details.formCode)]?.title||String(e.details.formCode))+': ':'')+(e instanceof Error?e.message:'Validation failed')+(e instanceof ApiError&&[400,403,404,409,423].includes(e.status)?' No entries in this submission were saved.':' Check the saved visit before retrying.')});
-    }finally{setSaving(false);}
+    }finally{saveGuard.current=false;setSaving(false);}
   };
 
   const def = allDefs[activeForm]||FORM_DEFS.DEMOGRAPHICS;
@@ -186,6 +188,47 @@ export const EdcModal: React.FC<EdcModalProps> = ({ visitId, onClose, onSaved,re
    setReview(null);setReviewReason('');await loadData(activeForm);onSaved();setFeedback({type:'ok',msg:'Field review recorded.'});
   }catch(e:any){setFeedback({type:'err',msg:e.message});}finally{setSaving(false)}};
   const reviewButtons=(key:string)=> !dirty&&existingForm&&<div className="flex flex-wrap gap-2 mt-2 text-[11px] items-center">{savedFieldChecks[key]&&<span className={savedFieldChecks[key].status==='Verified'?'text-emerald-700':'text-rose-700'}>{savedFieldChecks[key].status}</span>}{canVerify&&['Submitted','Signed'].includes(String(existingForm.status))&&['Verified','Discrepancy'].map(action=><button key={action} disabled={saving} className="border rounded px-2 py-1 text-teal-800" onClick={()=>{setReview({field:key,action:action as any});setReviewReason('')}}>{action==='Verified'?'Verify field':'Discrepancy'}</button>)}{canQuery&&<button disabled={saving} className="border rounded px-2 py-1 text-amber-800" onClick={()=>{setReview({field:key,action:'Query'});setReviewReason('')}}>Raise query</button>}</div>;
+  const openQueries=queries.filter(q=>!['Closed','Cancelled'].includes(String(q.status)));
+  const incompleteCodes=[...new Set([...currentRequired.filter(code=>!forms.some(f=>f.form_code===code&&['Submitted','Signed'].includes(String(f.status))&&Number(f.completion_pct)===100)),...forms.filter(f=>!['Submitted','Signed'].includes(String(f.status))||Number(f.completion_pct)!==100).map(f=>String(f.form_code))])];
+  const attestBlockers=[
+    ...(dirty?['Save or submit unsaved entries first.']:[]),
+    ...(incompleteCodes.length?['Submit '+incompleteCodes.length+' incomplete form(s).']:[]),
+    ...(openQueries.length?['Resolve '+openQueries.length+' outstanding query(s): site responds, CRA/Data Manager closes.']:[]),
+    ...(!incompleteCodes.length&&visit?.visit_status!=='Completed'?['The visit must be completed.']:[]),
+    ...(locked?['Visit is locked, frozen or read only.']:[]),
+    ...(conflict?['Reload the latest revision.']:[]),
+  ];
+  const attest=async()=>{
+    if(saving||!visit||saveGuard.current)return;
+    setAttestFeedback('');
+    const proof=passwordInput.current?.value||'';
+    if(attestBlockers.length){setAttestFeedback(attestBlockers.join(' '));return;}
+    if(!confirmSignature||!proof){setAttestFeedback('Tick the review confirmation and enter your own password.');return;}
+    saveGuard.current=true;setSaving(true);
+    try{await apiFetch('/api/pi-sign/'+visitId,{method:'POST',body:JSON.stringify({password:proof,confirm:true,expectedVersion:visit.version})});setConfirmSignature(false);await loadData(activeForm);onSaved();setFeedback({type:'ok',msg:'Test attestation recorded.'});}
+    catch(e:any){setAttestFeedback(e.message);}finally{if(passwordInput.current)passwordInput.current.value='';saveGuard.current=false;setSaving(false);}
+  };
+  const reopen=async()=>{
+    const proof=passwordInput.current?.value||'';
+    if(!visit||saving||saveGuard.current||!proof||!reopenReason.trim()){setAttestFeedback('Enter a correction reason and your own password.');return;}
+    if(!window.confirm('Withdraw this test attestation? Re-review and SDV will be required.'))return;
+    saveGuard.current=true;setSaving(true);setAttestFeedback('');
+    try{await apiFetch('/api/pi-reopen/'+visitId,{method:'POST',body:JSON.stringify({password:proof,reason:reopenReason,confirm:true,expectedVersion:visit.version})});setReopenReason('');await loadData(activeForm);onSaved();setFeedback({type:'ok',msg:'Attestation withdrawn. Correct and resubmit the forms for re-review.'});}catch(e:any){setAttestFeedback(e.message);}finally{if(passwordInput.current)passwordInput.current.value='';saveGuard.current=false;setSaving(false);}
+  };
+  const savedVitals=existingFor('VITALS');
+  const canRecheckVitals=!locked&&!dirty&&!conflict&&!saving&&savedVitals?.status==='Submitted'&&Number(savedVitals?.completion_pct)===100&&openQueries.some(q=>q.form_code==='VITALS'&&q.raised_by==='System Edit Check'&&q.category==='Out-of-range value'&&q.status==='Open');
+  const recheckVitals=async()=>{
+    if(!canRecheckVitals||saveGuard.current||!visit)return;
+    saveGuard.current=true;setSaving(true);setFeedback(null);
+    try{const result=await apiFetch<{clearedQueries:number}>('/api/visits/'+visitId+'/ecrf/recheck-vitals',{method:'POST',body:JSON.stringify({expectedVisitVersion:Number(visit.version),expectedVersion:Number(savedVitals?.version)})});await loadData(activeForm);onSaved();setFeedback({type:'ok',msg:result.clearedQueries?result.clearedQueries+' automatic numeric query(s) cleared. Source verification remains required.':'No automatic numeric queries were eligible for closure. Review the remaining queries.'});}
+    catch(e:any){setFeedback({type:'err',msg:e.message});}finally{saveGuard.current=false;setSaving(false);}
+  };
+  const respondToQuery=async()=>{
+    if(!queryReply||!queryReply.text.trim()||dirty||saving||saveGuard.current)return;
+    saveGuard.current=true;setSaving(true);setFeedback(null);
+    try{await apiFetch('/api/queries/'+queryReply.id+'/respond',{method:'POST',body:JSON.stringify({message:queryReply.text.trim()})});setQueryReply(null);await loadData(activeForm);onSaved();setFeedback({type:'ok',msg:'Response recorded. CRA/Data Manager review and closure pending.'});}
+    catch(e:any){setFeedback({type:'err',msg:e.message});}finally{saveGuard.current=false;setSaving(false);}
+  };
   const bmi=Number(formData.height_cm)>0&&Number(formData.weight_kg)>0?(Number(formData.weight_kg)/(Number(formData.height_cm)/100)**2).toFixed(1):'—';
 
   return (
@@ -282,31 +325,43 @@ export const EdcModal: React.FC<EdcModalProps> = ({ visitId, onClose, onSaved,re
             )}
 
             {/* Open Queries on this Visit */}
-            {queries.filter((q) => q.status !== 'Closed').length > 0 && (
+            {openQueries.length > 0 && (
               <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 space-y-1">
                 <div className="flex items-center gap-1.5 text-xs font-bold text-amber-800">
                   <ShieldAlert className="w-4 h-4" />
-                  Open Queries Linked to This Visit ({queries.filter((q) => q.status !== 'Closed').length})
+                  Outstanding visit queries ({openQueries.length})
                 </div>
-                {queries
-                  .filter((q) => q.status !== 'Closed')
-                  .map((q) => (
+                {openQueries.map((q) => (
                     <div key={String(q.id)} className="text-xs text-amber-900">
-                      <span className="font-mono font-semibold">{String(q.id)}</span> [{String(q.field_name || 'Visit')}]: {String(q.description)}
+                      <div><span className="font-semibold">{String(q.field_name || 'Visit')}</span> · {String(q.status)} · {String(q.description)}</div>
+                      <div className="text-[10px] text-amber-700">Query {String(q.id)}{q.current_value!=null?' · Saved value: '+String(q.current_value):''}</div>
+                      {canRespond&&!locked&&['Open','Assigned','Pending Site Response','Reopened'].includes(String(q.status))&&<button type="button" disabled={dirty||saving} className="text-teal-800 underline font-semibold mt-1 disabled:opacity-50" onClick={()=>setQueryReply({id:String(q.id),text:''})}>Respond to query</button>}
+                      {queryReply?.id===String(q.id)&&<div className="mt-2 space-y-2"><textarea aria-label="Query response" value={queryReply.text} onChange={e=>setQueryReply({id:String(q.id),text:e.target.value})} className="w-full border rounded p-2 bg-white" placeholder="Document the source review or correction"/><div className="flex gap-2"><button type="button" disabled={dirty||saving||!queryReply.text.trim()} className="rounded bg-teal-700 text-white px-3 py-1 disabled:opacity-50" onClick={respondToQuery}>Send response</button><button type="button" onClick={()=>setQueryReply(null)}>Cancel</button></div></div>}
                     </div>
                   ))}
+                {canRecheckVitals&&<button type="button" className="px-3 py-1.5 border border-teal-600 rounded bg-white text-teal-800 text-xs font-semibold mt-2" onClick={recheckVitals}>Recheck saved vital signs</button>}
+                {dirty&&<p className="text-xs text-amber-800">Submit or save your edits before responding to queries.</p>}
               </div>
             )}
 
             {conflict&&<div className="bg-amber-50 border border-amber-300 p-3 rounded-lg text-xs space-y-2"><strong>Revision conflict — your changes were not saved</strong><div className="grid grid-cols-2 gap-3"><div>Your entry<pre className="whitespace-pre-wrap break-words">{JSON.stringify(pendingData,null,2)}</pre></div><div>Latest server version<pre className="whitespace-pre-wrap break-words">{JSON.stringify(conflict.latest?.data||{},null,2)}</pre></div></div><button className="bg-navy-900 text-white rounded px-3 py-2" onClick={()=>{if(!window.confirm('Discard all unsaved entries and reload the latest saved visit?'))return;setConflict(null);setFeedback(null);void loadData(activeForm);}}>Reload latest version</button></div>}
             {activeForm==='DEMOGRAPHICS'&&<div className="p-3 rounded-lg bg-teal-50 font-semibold text-teal-800">Calculated BMI: {bmi} {bmi!=='—'?'kg/m²':''}{reviewButtons('bmi')}</div>}
-            {canSign&&<div className="border border-teal-200 bg-teal-50 rounded-xl p-4 space-y-2"><h3 className="font-bold text-sm text-teal-900">PI visit attestation · TEST ONLY</h3><p className="text-xs text-teal-800">Review every saved form and close queries. Re-enter your own password to attest the latest complete visit. This is not a validated clinical electronic signature.</p>{visit?.pi_signature_status==='Signed'?<div className="space-y-2"><p className="text-sm font-semibold text-emerald-700">Visit signed; clinical data read only.</p><details><summary className="text-xs font-semibold cursor-pointer">Withdraw attestation for documented correction</summary><textarea className="w-full border rounded p-2 text-sm mt-2" placeholder="Reason for reopening" value={reopenReason} onChange={e=>setReopenReason(e.target.value)}/><div className="flex gap-2"><input type="password" autoComplete="current-password" className="border rounded p-2 flex-1 text-sm" placeholder="Confirm PI password" value={password} onChange={e=>setPassword(e.target.value)}/><button disabled={saving||!password||!reopenReason.trim()} className="bg-amber-700 text-white rounded px-3 text-xs disabled:opacity-50" onClick={async()=>{if(!window.confirm('Withdraw this test attestation? Re-review and SDV will be required.'))return;setSaving(true);try{await apiFetch('/api/pi-reopen/'+visitId,{method:'POST',body:JSON.stringify({password,reason:reopenReason,confirm:true,expectedVersion:visit.version})});setReopenReason('');await loadData(activeForm);onSaved();setFeedback({type:'ok',msg:'Attestation withdrawn. Correct and resubmit the forms for re-review.'});}catch(e:any){setFeedback({type:'err',msg:e.message});}finally{setPassword('');setSaving(false)}}}>Reopen visit</button></div></details></div>:<><label className="text-xs flex gap-2"><input type="checkbox" checked={confirmSignature} onChange={e=>setConfirmSignature(e.target.checked)}/> I have reviewed all submitted visit data and confirm the test attestation.</label><div className="flex gap-2"><input type="password" autoComplete="current-password" className="border rounded-lg px-3 py-2 text-sm flex-1" value={password} onChange={e=>setPassword(e.target.value)} placeholder="Confirm your account password"/><button disabled={!confirmSignature||!password||saving||dirty||visit?.visit_status!=='Completed'} className="bg-teal-700 text-white px-3 rounded-lg text-xs disabled:opacity-50" onClick={async()=>{setSaving(true);try{await apiFetch('/api/pi-sign/'+visitId,{method:'POST',body:JSON.stringify({password,confirm:true,expectedVersion:visit?.version})});setFeedback({type:'ok',msg:'Test attestation recorded.'});setConfirmSignature(false);await loadData(activeForm);onSaved();}catch(e:any){setFeedback({type:'err',msg:e.message});}finally{setPassword('');setSaving(false);}}}>Attest visit</button></div></>}</div>}
+            {canSign&&<section className="border border-teal-200 bg-teal-50 rounded-xl p-4 space-y-3">
+              <h3 className="font-bold text-sm text-teal-900">PI visit attestation · TEST ONLY</h3>
+              {visit?.pi_signature_status==='Signed'?<div className="space-y-2"><p className="text-sm font-semibold text-emerald-700">Visit signed; clinical data read only.</p><details><summary className="text-xs font-semibold cursor-pointer">Withdraw attestation for documented correction</summary><textarea className="w-full border rounded p-2 text-sm mt-2" placeholder="Reason for reopening" value={reopenReason} onChange={e=>setReopenReason(e.target.value)}/><div className="flex gap-2"><input ref={passwordInput} type="password" autoComplete="current-password" className="border rounded p-2 flex-1 text-sm" placeholder="Confirm PI password"/><button type="button" disabled={saving||readOnly||visit.freeze_status==='Frozen'||visit.lock_status==='Locked'} className="bg-amber-700 text-white rounded px-3 text-xs disabled:opacity-50" onClick={reopen}>Reopen visit</button></div></details></div>:<>
+                <p className="text-xs text-teal-800">Review the submitted visit data and resolve the listed checks. This is not a validated clinical electronic signature.</p>
+                {attestBlockers.length?<div className="bg-white rounded-lg border border-amber-200 p-3 text-xs space-y-2"><strong className="text-amber-900">Before attestation</strong><ul className="list-disc pl-4 text-amber-900 space-y-1">{attestBlockers.map(reason=><li key={reason}>{reason}</li>)}</ul>{incompleteCodes.length>0&&<div className="flex flex-wrap gap-1">{incompleteCodes.map(code=><button type="button" disabled={saving||Boolean(conflict)} key={code} className="rounded border px-2 py-1 text-teal-800" onClick={()=>switchFormTab(code)}>{allDefs[code]?.title||code}</button>)}</div>}</div>:<p className="text-xs font-semibold text-emerald-800">Ready for PI review and password confirmation.</p>}
+                <label className="text-xs flex gap-2"><input type="checkbox" checked={confirmSignature} onChange={e=>setConfirmSignature(e.target.checked)}/> I have reviewed all submitted visit data and confirm the test attestation.</label>
+                <div className="flex gap-2"><input ref={passwordInput} type="password" autoComplete="current-password" className="border rounded-lg px-3 py-2 text-sm flex-1" placeholder="Confirm your account password"/><button type="button" disabled={saving||locked} className="bg-teal-700 text-white px-3 rounded-lg text-xs disabled:opacity-50" onClick={attest}>Attest visit</button></div>
+              </>}
+              {attestFeedback&&<p role="alert" className="bg-amber-100 text-amber-900 p-2 rounded text-xs">{attestFeedback}</p>}
+            </section>}
             {baselineHistory&&visit?.visit_number!=='V0'&&<details className="border border-teal-200 rounded-xl p-3"><summary className="font-semibold cursor-pointer text-teal-800">Baseline medical history (read-only source reference)</summary><div className="grid sm:grid-cols-2 gap-2 mt-3 text-xs">{Object.entries(JSON.parse(baselineHistory.data_json||'{}')).map(([key,value])=><div key={key} className="p-2 bg-slate-50 rounded"><span className="text-slate-500">{key.replaceAll('_',' ')}: </span><strong>{String(value)}</strong></div>)}</div></details>}
             {activeForm==='PMP_RISK_HISTORY_V2'&&<div className="bg-teal-50 border border-teal-200 rounded-lg p-3 text-xs text-teal-900">Select the documented status for each condition. No separate source reference is required for these history selections. Unknown/not assessed are distinct from No.</div>}
             {/* Dynamic Fields */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               {displayedFields.map((field) => {
-                const fieldQuery = queries.find((q) => q.form_code===activeForm&&q.field_name === field.key && q.status !== 'Closed');
+                const fieldQuery = openQueries.find((q) => q.form_code===activeForm&&q.field_name === field.key);
                 return (
                   <div key={field.key} className={'bg-white border rounded-xl p-3 '+(!locked&&(!formData[field.key]||formData[field.key]==='Unanswered')&&field.required!==false?'border-amber-300':'border-slate-200')}>
                     <div className="flex items-center justify-between mb-1">
@@ -314,8 +369,8 @@ export const EdcModal: React.FC<EdcModalProps> = ({ visitId, onClose, onSaved,re
                         {field.label}{field.required===false?' (optional)':''} {field.unit && <span className="text-slate-400">({field.unit})</span>}
                       </label>
                       {fieldQuery && (
-                        <span className="px-1.5 py-0.5 rounded bg-rose-100 text-rose-700 text-[10px] font-bold">
-                          Query: {String(fieldQuery.id)}
+                        <span title={String(fieldQuery.description)} className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-semibold">
+                          {fieldQuery.status==='Answered'?'Awaiting CRA review':'Query pending'} 
                         </span>
                       )}
                     </div>
@@ -340,6 +395,7 @@ export const EdcModal: React.FC<EdcModalProps> = ({ visitId, onClose, onSaved,re
                         className="w-full text-xs border border-slate-300 rounded-lg px-2.5 py-1.5 bg-slate-50 focus:bg-white focus:ring-2 focus:ring-teal-500"
                       />
                     )}
+                    {fieldQuery&&<p className="text-[11px] text-amber-800 mt-1">{String(fieldQuery.description)}{dirty?' · Save corrected entry to recheck.':''}</p>}
                     {previous&&Object.hasOwn(previousData,field.key)&&<p className="text-[11px] text-slate-500 mt-1">Previous {previous.visit_number}: {String(previousData[field.key])}</p>}
                     {reviewButtons(field.key)}
                   </div>
@@ -354,7 +410,7 @@ export const EdcModal: React.FC<EdcModalProps> = ({ visitId, onClose, onSaved,re
         {/* Footer */}
         <div className="px-6 py-3.5 bg-slate-50 border-t border-slate-200 flex items-center justify-between">
           <div className="text-[11px] text-slate-500">
-            {isHostedStaging&&<div className={dirty?'text-amber-700':'text-teal-700'}>{saving?'Saving…':dirty?('Unsaved: '+editedCodes.length+' edited form(s)'+(metadataDirty?' + visit details':'')+' · save when ready'):'No unsaved changes'}</div>}Form Status: <span className="font-semibold text-slate-700">{String(existingForm?.status || 'New')}</span> • SDV: <span className="font-semibold">{String(existingForm?.sdv_status || 'Not reviewed')}</span>
+            {isHostedStaging&&<div className={dirty?'text-amber-700':'text-teal-700'}>{saving?'Saving…':dirty?('Unsaved: '+editedCodes.length+' edited form(s)'+(metadataDirty?' + visit details':'')+' · local only, submit when ready'):'No unsaved changes'}</div>}Form Status: <span className="font-semibold text-slate-700">{String(existingForm?.status || 'New')}</span> • SDV: <span className="font-semibold">{String(existingForm?.sdv_status || 'Not reviewed')}</span>
           </div>
           {locked?<span className="text-xs text-slate-600">Read-only review</span>:<div className="flex items-center gap-2">
             <button

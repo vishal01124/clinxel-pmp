@@ -10,7 +10,7 @@ import { screeningRouter, returnProspectiveReview } from './screening.js';
 import { FORM_FIELDS, normalizeStagingForm, requiredForms } from '../services/edcWorkflow.js';
 import { ELIGIBILITY_CRITERIA, eligibilityMode, allowedSite, validDate, currentDate } from '../services/screeningWorkflow.js';
 import { generateVisitSchedule } from '../services/visitScheduler.js';
-import { validateParticipantEditChecks, validateEcrfForm } from '../services/validationEngine.js';
+import { validateParticipantEditChecks, validateEcrfForm, resolvedAutomaticVitalQuery } from '../services/validationEngine.js';
 
 import { SITE_ROLES, SINGLE_SITE_ROLES, CRO_ROLES, ROLE_PERMISSIONS, workspaceRole, isCurrentDateRange } from '../middleware/workspace.js';
 
@@ -780,12 +780,28 @@ apiRouter.get('/visits/:visitId/ecrf', route(async (req: Request, res: Response)
   const baselineHistory=visit.visit_number==='V0'?null:allForms.find(f=>f.form_code==='PMP_RISK_HISTORY_V2'&&f.visit_id!==visitId)||null;
   const queries = (await db.prepare('SELECT * FROM queries WHERE visit_id = ? ORDER BY raised_at DESC').all(visitId));
   const previousForms=process.env.PMP_MODE==='edge-staging'?await db.prepare("SELECT DISTINCT ON (f.form_code) f.form_code,f.data_json,v.visit_number FROM ecrf_forms f JOIN visits v ON v.id=f.visit_id WHERE f.participant_record_id=? AND v.visit_number<? ORDER BY f.form_code,v.visit_number DESC").all(visit.participant_record_id,visit.visit_number):[];
-  res.json({ previousForms, repeatGroups:REPEAT_GROUPS, visit: req.authUser!.can_access_pii ? visit : {...visit,initials:'[RESTRICTED]'}, forms, queries, baselineHistory, requiredForms:requiredForms(String(visit.visit_number),String(visit.visit_mode||'In-clinic')), definitions: process.env.PMP_MODE==='edge-staging'?await dynamicDefinitions(String(visit.visit_number)):{}, canSign:process.env.PMP_MODE==='edge-staging'&&req.authUser!.role==='Principal Investigator',canVerify:process.env.PMP_MODE==='edge-staging'&&req.authUser!.role==='Clinical Research Associate',canQuery:process.env.PMP_MODE==='edge-staging'&&req.authUser!.permissions.includes('raise_query') });
+  res.json({ previousForms, repeatGroups:REPEAT_GROUPS, visit: req.authUser!.can_access_pii ? visit : {...visit,initials:'[RESTRICTED]'}, forms, queries, baselineHistory, requiredForms:requiredForms(String(visit.visit_number),String(visit.visit_mode||'In-clinic')), definitions: process.env.PMP_MODE==='edge-staging'?await dynamicDefinitions(String(visit.visit_number)):{}, canRespond:process.env.PMP_MODE==='edge-staging'&&req.authUser!.permissions.includes('respond_query'), canSign:process.env.PMP_MODE==='edge-staging'&&req.authUser!.role==='Principal Investigator',canVerify:process.env.PMP_MODE==='edge-staging'&&req.authUser!.role==='Clinical Research Associate',canQuery:process.env.PMP_MODE==='edge-staging'&&req.authUser!.permissions.includes('raise_query') });
 }));
 
 type EdcEntry={formCode:string;formName?:string;data:Record<string,unknown>;status:string;expectedVersion:number};
 type EdcReply={status:number;body:any};
 const edcResult=(status:number,body:any):EdcReply=>({status,body});
+// Reconcile only untouched automatic vital-range flags after an explicit
+// submitted-data check. Never close CRA queries, reopened or answered threads.
+async function recheckVitalQueries(req:Request,visitId:string,participant:Record<string,unknown>,data:Record<string,unknown>){
+ const db=getDb(),now=new Date().toISOString(),actor=req.authUser!;
+ const candidates=await db.prepare("SELECT q.* FROM queries q WHERE q.visit_id=? AND q.form_code='VITALS' AND q.raised_by='System Edit Check' AND q.status='Open' AND NOT EXISTS (SELECT 1 FROM query_messages m WHERE m.query_id=q.id) FOR UPDATE").all(visitId);
+ let cleared=0;
+ for(const q of candidates){
+  if(!resolvedAutomaticVitalQuery(q,data))continue;
+  const value=String(data[String(q.field_name)]),message='Automatic numeric edit check passed on the explicitly submitted saved value. Source verification remains required.';
+  await db.prepare("UPDATE queries SET status='Closed',current_value=?,closed_by='System Edit Check',closed_at=? WHERE id=?").run(value,now,q.id);
+  await db.prepare("INSERT INTO query_messages (id,query_id,sender_name,sender_role,message,created_at) VALUES (?,?,?,?,?,?)").run('QM-'+crypto.randomUUID(),q.id,'System Edit Check','System',message,now);
+  await logAudit({userId:actor.id,userName:actor.full_name,userRole:actor.role,siteId:String(participant.site_id),participantId:String(participant.id),visitId,action:'SYSTEM_VITAL_QUERY_RECHECK',entityType:'query',entityId:String(q.id),previousValue:JSON.stringify({status:q.status,currentValue:q.current_value}),newValue:JSON.stringify({status:'Closed',currentValue:value}),reason:message});
+  cleared++;
+ }
+ return cleared;
+}
 async function writeEdcForm(req:Request,visitId:string,entry:EdcEntry,visit:Record<string,unknown>,participant:Record<string,unknown>,visitMode:string,correctionReason:string|undefined,definitions:Awaited<ReturnType<typeof dynamicDefinitions>>,hosted:boolean):Promise<EdcReply>{
   const db=getDb(),formCode=entry.formCode,{formName,status,expectedVersion}=entry;
   let data=entry.data;
@@ -894,25 +910,27 @@ async function writeEdcForm(req:Request,visitId:string,entry:EdcEntry,visit:Reco
   }
 
   // Auto-generate queries for query-severity findings (avoiding duplicates)
-  for (const f of findings.filter((x) => x.severity === 'query')) {
+  for (const f of findings.filter((x) => x.severity === 'query'&&(!hosted||status==='Submitted'))) {
     const dupQ = (await db.prepare(`SELECT id FROM queries WHERE visit_id = ? AND form_code = ? AND field_name = ? AND status NOT IN ('Closed','Cancelled')`).get(visitId, formCode, f.field));
     if (!dupQ) {
       const qId='QRY-'+crypto.randomUUID();
       (await db.prepare(`
         INSERT INTO queries (
           id, site_id, participant_record_id, visit_id, form_code, field_name,
-          description, category, priority, status, raised_by, raised_at, assigned_to
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'Medium', 'Open', 'System Edit Check', ?, 'Site CRC')
-      `).run(qId, String(participant.site_id), String(participant.id), visitId, formCode, f.field, f.message, f.category, now));
+          original_value, current_value, description, category, priority, status, raised_by, raised_at, assigned_to
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Medium', 'Open', 'System Edit Check', ?, 'Site CRC')
+      `).run(qId, String(participant.site_id), String(participant.id), visitId, formCode, f.field, data[f.field]==null?null:String(data[f.field]),data[f.field]==null?null:String(data[f.field]),f.message, f.category, now));
     }
   }
 
+  let clearedQueries=0;
   if(hosted){
     const flatData=flattenSavedFields(data);
     const open=await db.prepare("SELECT id,field_name FROM queries WHERE visit_id=? AND form_code=? AND status NOT IN ('Closed','Cancelled')").all(visitId,formCode);
     for(const q of open)if(Object.hasOwn(flatData,String(q.field_name)))await db.prepare('UPDATE queries SET current_value=? WHERE id=?').run(String(flatData[String(q.field_name)]),q.id);
+    if(formCode==='VITALS'&&status==='Submitted')clearedQueries=await recheckVitalQueries(req,visitId,participant,data);
   }
-  return edcResult(200,{ok:true,formCode,completionPct,findings});
+  return edcResult(200,{ok:true,formCode,completionPct,findings,clearedQueries});
 }
 
 // One request and one transaction for all entered tabs; any validation failure rolls
@@ -977,9 +995,21 @@ async function saveVisitEdc(req:Request,res:Response,entries:EdcEntry[],batch:bo
     const existing=await db.prepare("SELECT id FROM queries WHERE visit_id=? AND field_name='actual_visit_date' AND category='Visit window review' AND status NOT IN ('Closed','Cancelled') LIMIT 1").get(visitId);
     if(!existing)await db.prepare("INSERT INTO queries (id,site_id,participant_record_id,visit_id,form_code,field_name,original_value,current_value,description,category,priority,status,raised_by,raised_at,assigned_to) VALUES (?,?,?,?,NULL,'actual_visit_date',?,?,?,?,'Medium','Open','System Edit Check',?,'Site CRC')").run('QRY-'+crypto.randomUUID(),participant.site_id,participant.id,visitId,date,date,finding.message,finding.category,now);
   }
-  res.json({ok:true,formsSaved:results.length,completionPct:results.at(-1)?.completionPct??visitCompletion,visitCompletion,findings,forms:results});
+  res.json({ok:true,formsSaved:results.length,completionPct:results.at(-1)?.completionPct??visitCompletion,visitCompletion,findings,clearedQueries:results.reduce((n,r)=>n+Number(r.clearedQueries||0),0),forms:results});
 }
 apiRouter.post('/visits/:visitId/ecrf/batch', requirePermission('edit'), route(async(req,res)=>saveVisitEdc(req,res,req.body?.forms,true)));
+apiRouter.post('/visits/:visitId/ecrf/recheck-vitals', requirePermission('edit'), route(async(req,res)=>{
+ if(process.env.PMP_MODE!=='edge-staging')return res.status(403).json({error:'Hosted staging only.'});
+ const db=getDb(),visitId=String(req.params.visitId),visit=await db.prepare('SELECT * FROM visits WHERE id=? FOR UPDATE').get(visitId);
+ if(!visit)return res.status(404).json({error:'Visit not found.'});
+ if(visit.pi_signature_status==='Signed'||visit.freeze_status==='Frozen'||visit.lock_status==='Locked')return res.status(423).json({error:'Signed, frozen or locked visit is read only.'});
+ if(Number(visit.version)!==req.body?.expectedVisitVersion)return res.status(409).json({error:'Visit revision changed. Reload before rechecking.'});
+ const participant=await db.prepare('SELECT id,site_id FROM participants WHERE id=?').get(visit.participant_record_id);
+ const f=await db.prepare("SELECT * FROM ecrf_forms WHERE visit_id=? AND form_code='VITALS'").get(visitId);
+ if(!participant||!f||f.status!=='Submitted'||Number(f.completion_pct)!==100||Number(f.version)!==req.body?.expectedVersion)return res.status(409).json({error:'Submit complete saved vital signs first, then recheck.'});
+ const clearedQueries=await recheckVitalQueries(req,visitId,participant,JSON.parse(String(f.data_json)));
+ res.json({ok:true,clearedQueries});
+}));
 apiRouter.post('/visits/:visitId/ecrf/:formCode', requirePermission('edit'), route(async(req,res)=>saveVisitEdc(req,res,[{...req.body,formCode:String(req.params.formCode)}],false)));
 
 // ==========================================

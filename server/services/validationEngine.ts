@@ -6,6 +6,25 @@ export interface ValidationFinding {
   category: string;
 }
 
+const VITAL_RANGE_CHECKS=[
+ {field:'systolic_bp',min:60,max:260,code:'EC-VIT-002',message:'Systolic BP outside clinical range (60–260 mmHg).'},
+ {field:'pulse_rate',min:30,max:220,code:'EC-VIT-003',message:'Pulse rate outside clinical range (30–220 bpm).'},
+] as const;
+
+// Only a pristine system-generated numeric rule can be mechanically cleared.
+// This checks the submitted value, not whether the measurement is clinically normal.
+export function resolvedAutomaticVitalQuery(query:Record<string,unknown>,data:Record<string,unknown>):boolean {
+ if(query.form_code!=='VITALS'||query.raised_by!=='System Edit Check'||query.category!=='Out-of-range value'||query.status!=='Open'||query.reopen_reason)return false;
+ const rule=VITAL_RANGE_CHECKS.find(r=>r.field===query.field_name&&r.message===query.description);
+ if(!rule)return false;
+ const raw=data[rule.field];
+ if((typeof raw!=='string'&&typeof raw!=='number')||String(raw).trim()==='')return false;
+ const value=Number(raw);
+ if(!Number.isFinite(value)||value<rule.min||value>rule.max)return false;
+ if(rule.field==='systolic_bp'&&(!Number.isFinite(Number(data.diastolic_bp))||Number(data.diastolic_bp)<=0||value<=Number(data.diastolic_bp)))return false;
+ return !validateEcrfForm('VITALS',data).some(f=>f.severity==='error'||f.code===rule.code);
+}
+
 export const APPROVED_STENT_DIAMETERS = [2.0, 2.25, 2.5, 2.75, 3.0, 3.5, 4.0, 4.5];
 export const APPROVED_STENT_LENGTHS = [8, 13, 16, 19, 24, 29, 32, 37, 40, 44, 48];
 
@@ -127,21 +146,21 @@ export function validateEcrfForm(
         category: 'Inconsistent data',
       });
     }
-    if (sbp && (sbp < 60 || sbp > 260)) {
+    if (sbp && (sbp < VITAL_RANGE_CHECKS[0].min || sbp > VITAL_RANGE_CHECKS[0].max)) {
       findings.push({
         code: 'EC-VIT-002',
         severity: 'query',
         field: 'systolic_bp',
-        message: 'Systolic BP outside clinical range (60–260 mmHg).',
+        message: VITAL_RANGE_CHECKS[0].message,
         category: 'Out-of-range value',
       });
     }
-    if (pulse && (pulse < 30 || pulse > 220)) {
+    if (pulse && (pulse < VITAL_RANGE_CHECKS[1].min || pulse > VITAL_RANGE_CHECKS[1].max)) {
       findings.push({
         code: 'EC-VIT-003',
         severity: 'query',
         field: 'pulse_rate',
-        message: 'Pulse rate outside clinical range (30–220 bpm).',
+        message: VITAL_RANGE_CHECKS[1].message,
         category: 'Out-of-range value',
       });
     }

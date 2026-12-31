@@ -155,7 +155,7 @@ test('isolated PostgreSQL schema, API reads, linked write workflows and rollback
       scoped=true;
       edgeServer = createEdgeApp().listen(0,'127.0.0.1'); await once(edgeServer,'listening');
       const edgeBase = 'http://127.0.0.1:' + (edgeServer.address() as {port:number}).port + '/clinxel-api';
-      const health=await fetch(edgeBase+'/health');assert.equal(health.status,200);const healthBody=await health.json();assert.equal(healthBody.performanceVersion,1);assert.equal(healthBody.clinicalWorkflowVersion,8);assert.equal(healthBody.portalWorkflowVersion,2);assert.equal(healthBody.enterpriseVersion,2);assert.equal(healthBody.platformVersion,1);assert.equal(healthBody.platformWorklistVersion,1);
+      const health=await fetch(edgeBase+'/health');assert.equal(health.status,200);const healthBody=await health.json();assert.equal(healthBody.performanceVersion,1);assert.equal(healthBody.clinicalWorkflowVersion,9);assert.equal(healthBody.portalWorkflowVersion,2);assert.equal(healthBody.enterpriseVersion,2);assert.equal(healthBody.platformVersion,1);assert.equal(healthBody.platformWorklistVersion,1);
       assert.equal((await fetch(edgeBase+'/api/users',{headers:{'x-user-id':'USR-01'}})).status,401);
       assert.equal((await fetch(edgeBase+'/api/users',{headers:{Authorization:'Bearer other-token'}})).status,401);
       assert.equal((await fetch(edgeBase+'/api/users',{headers:{Authorization:'Bearer staging-token',Origin:'https://example.org'}})).status,403);
@@ -184,9 +184,21 @@ test('isolated PostgreSQL schema, API reads, linked write workflows and rollback
       const st1=await platform('/studies','sponsor',{...definition,sponsor_id:c1.id});
       const st2=await platform('/studies','finance',{...definition,sponsor_id:c2.id});
       const p1='/studies/'+st1.id,p2='/studies/'+st2.id;
+      await platform(p1+'/title','finance',{title:'Forbidden',expectedTitle:definition.title,reason:'Test scope'},404);
+      await platform(p1+'/title','sponsor',{title:'Synthetic renamed study',expectedTitle:definition.title,reason:'Synthetic name update'});
+      assert.equal((await platform(p1,'sponsor')).study.title,'Synthetic renamed study');
+      await platform(p1+'/cros','sponsor',{cro_id:cro1.id});
+      const registeredCro=await platform(p1+'/cros','sponsor',{code:'CRO-NEW',name:'Synthetic new CRO'});
+      assert.equal((await platform(p1,'sponsor')).studyCros.length,2);
+      await platform(p2+'/cros','finance',{cro_id:cro1.id},400);
       const siteA=await platform(p1+'/sites','sponsor',{code:'0001',hospital:'Synthetic test facility',pi_name:'Test PI',ec_reference:'TEST-EC',status:'Active',target:10,cro_id:cro1.id});
       const siteB=await platform(p2+'/sites','finance',{code:'0001',hospital:'Synthetic test facility B',pi_name:'Test PI B',ec_reference:'TEST-EC-B',status:'Active',target:10});
+      await platform(p1+'/sites/'+siteA.id+'/configuration','sponsor',{cro_id:registeredCro.id,ec_reference:'TEST-EC-CODE',expectedCroId:cro1.id,expectedEcReference:'TEST-EC',reason:'Synthetic configuration update'});
+      const changedSite=(await platform(p1,'sponsor')).sites.find((x:any)=>x.id===siteA.id);
+      assert.equal(changedSite.ec_reference,'TEST-EC-CODE');assert.equal(changedSite.cro_id,registeredCro.id);
+      await platform(p1+'/sites/'+siteA.id+'/configuration','sponsor',{cro_id:cro1.id,ec_reference:'TEST-EC',expectedCroId:registeredCro.id,expectedEcReference:'TEST-EC-CODE',reason:'Restore fixture'});
       for(const [uid,role] of [[crc,'CRC'],[pi,'PI'],[cra,'CRA'],[dm,'DM'],[qa,'QA']])await platform(p1+'/members','sponsor',{...auth(uid,role),role,site_id:siteA.id,valid_to:'2099-12-31'});
+      await platform(p1+'/sites/'+siteA.id+'/configuration','sponsor',{cro_id:registeredCro.id,ec_reference:'TEST-EC',expectedCroId:cro1.id,expectedEcReference:'TEST-EC',reason:'Prevent access migration'},409);
       assert.deepEqual((await platform('/portfolio','finance')).studies.map((r:any)=>r.id),[st2.id]);
       await platform(p1,'finance',undefined,404);
       await platform(p2,'crc',undefined,404);
@@ -501,6 +513,45 @@ test('isolated PostgreSQL schema, API reads, linked write workflows and rollback
       assert.equal(correctedDate.queries.filter((q:any)=>q.field_name==='actual_visit_date').length,1);
       assert.equal(correctedDate.forms.find((f:any)=>f.form_code==='DEMOGRAPHICS').version,saved.forms.find((f:any)=>f.form_code==='DEMOGRAPHICS').version);
       await edgeApi(edcPath+'/batch','created',{...batch,expectedVisitVersion:correctedDate.visit.version,correctionReason:'Synthetic source date restored',forms:[]});
+
+      // Saving a draft never raises an automatic numeric query. Valid corrections
+      // clear untouched system range checks only; human/reopened queries are preserved.
+      let vitalSnapshot=await edgeApi(edcPath,'pi');
+      const vitals={systolic_bp:12,diastolic_bp:7,pulse_rate:75,temp_c:36.5,resp_rate:20,physical_exam_result:'Synthetic exam',ecg_result:'Normal'};
+      const vitalEntry=(data:any,status:string,expectedVersion:number)=>({formCode:'VITALS',data,status,expectedVersion});
+      const vitalSave=(forms:any[],reason?:string)=>({...baseForm,expectedVisitVersion:vitalSnapshot.visit.version,forms,correctionReason:reason});
+      await edgeApi(edcPath+'/batch','created',vitalSave([vitalEntry(vitals,'Draft',0)]));
+      vitalSnapshot=await edgeApi(edcPath,'pi');
+      assert.equal(vitalSnapshot.queries.filter((q:any)=>q.form_code==='VITALS').length,0);
+      await edgeApi(edcPath+'/batch','created',vitalSave([vitalEntry(vitals,'Submitted',vitalSnapshot.forms.find((f:any)=>f.form_code==='VITALS').version)]));
+      vitalSnapshot=await edgeApi(edcPath,'pi');
+      const autoQuery=vitalSnapshot.queries.find((q:any)=>q.field_name==='systolic_bp');
+      assert.equal(autoQuery.status,'Open');assert.equal(autoQuery.original_value,'12');
+      const human=await edgeApi('/queries','dm',{site_id:site2.id,participant_record_id:vitalSnapshot.visit.participant_record_id,visit_id:v0.id,form_code:'VITALS',field_name:'systolic_bp',description:'Synthetic CRA source question'},201);
+      const correct={...vitals,systolic_bp:120,diastolic_bp:71};
+      const correctedVitals=await edgeApi(edcPath+'/batch','pi',vitalSave([vitalEntry(correct,'Submitted',vitalSnapshot.forms.find((f:any)=>f.form_code==='VITALS').version)],'Synthetic reviewed measurement correction'));
+      assert.equal(correctedVitals.clearedQueries,1);
+      vitalSnapshot=await edgeApi(edcPath,'pi');
+      assert.equal(vitalSnapshot.queries.find((q:any)=>q.id===autoQuery.id).status,'Closed');
+      assert.equal(vitalSnapshot.queries.find((q:any)=>q.id===human.id).status,'Open');
+      assert.ok((await edgeApi('/queries/'+autoQuery.id+'/messages','pi')).some((m:any)=>m.sender_name==='System Edit Check'));
+      // Recheck an untouched legacy query against already-submitted data without rewriting the form.
+      scoped=false;
+      const legacyId='QRY-LEGACY-SYNTHETIC';
+      await pg.query("INSERT INTO clinxel_pmp.queries(id,site_id,participant_record_id,visit_id,form_code,field_name,description,category,status,raised_by,raised_at) VALUES ($1,$2,$3,$4,'VITALS','systolic_bp',$5,'Out-of-range value','Open','System Edit Check',$6)",[legacyId,site2.id,vitalSnapshot.visit.participant_record_id,v0.id,autoQuery.description,new Date().toISOString()]);
+      scoped=true;
+      const revision=vitalSnapshot.forms.find((f:any)=>f.form_code==='VITALS').version;
+      await edgeApi(edcPath+'/recheck-vitals','crc',{expectedVisitVersion:vitalSnapshot.visit.version,expectedVersion:revision},404);
+      await edgeApi(edcPath+'/recheck-vitals','cra',{expectedVisitVersion:vitalSnapshot.visit.version,expectedVersion:revision},403);
+      await edgeApi(edcPath+'/recheck-vitals','pi',{expectedVisitVersion:vitalSnapshot.visit.version,expectedVersion:revision-1},409);
+      const recheck=await edgeApi(edcPath+'/recheck-vitals','pi',{expectedVisitVersion:vitalSnapshot.visit.version,expectedVersion:revision});
+      assert.equal(recheck.clearedQueries,1);
+      const rechecked=await edgeApi(edcPath,'pi');
+      assert.equal(rechecked.forms.find((f:any)=>f.form_code==='VITALS').version,revision);
+      assert.equal(rechecked.queries.find((q:any)=>q.id===legacyId).status,'Closed');
+      assert.equal(rechecked.queries.find((q:any)=>q.id===human.id).status,'Open');
+      const blockedAttest=await edgeApi('/pi-sign/'+v0.id,'pi',{confirm:true,password:'synthetic-pi-password',expectedVersion:rechecked.visit.version},409);
+      assert.ok(blockedAttest.incompleteForms.length>0);assert.ok(blockedAttest.openQueries.some((q:any)=>q.id===human.id));
 
       const baselineList=await edgeApi('/followups?visitGroup=baseline','created');
       assert.ok(baselineList.some((v:any)=>v.id===v0.id));

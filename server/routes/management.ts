@@ -182,9 +182,12 @@ managementRouter.post('/pi-sign/:visitId',route(async(req,res)=>{
  if(a.role!==PI||!hosted())return res.status(403).json({error:'Assigned PI required.'});
  const visit=await db.prepare('SELECT * FROM visits WHERE id=? FOR UPDATE').get(req.params.visitId);
  if(!visit)return res.status(404).json({error:'Visit not found.'});
- if(visit.pi_signature_status==='Signed'||visit.visit_status!=='Completed'||visit.freeze_status==='Frozen'||visit.lock_status==='Locked'||visit.version!==b.expectedVersion||b.confirm!==true||typeof b.password!=='string'||!b.password||b.password.length>512)return res.status(409).json({error:'Review the latest completed, unsigned and unlocked visit; confirm attestation and password.'});
+ if(visit.pi_signature_status==='Signed'||visit.freeze_status==='Frozen'||visit.lock_status==='Locked'||visit.version!==b.expectedVersion||b.confirm!==true||typeof b.password!=='string'||!b.password||b.password.length>512)return res.status(409).json({error:'Review the latest completed, unsigned and unlocked visit; confirm attestation and password.'});
  const forms=await db.prepare('SELECT id,form_code,data_json,version,status,completion_pct FROM ecrf_forms WHERE visit_id=? ORDER BY form_code').all(visit.id);
- if(!requiredForms(String(visit.visit_number),String(visit.visit_mode)).every(code=>forms.some(f=>f.form_code===code&&f.status==='Submitted'&&Number(f.completion_pct)===100))||forms.some(f=>f.status!=='Submitted'||Number(f.completion_pct)!==100)||await db.prepare("SELECT id FROM queries WHERE visit_id=? AND status NOT IN ('Closed','Cancelled') LIMIT 1").get(visit.id))return res.status(409).json({error:'All saved forms must be submitted and complete; resolve open queries first.'});
+ const incomplete=[...new Set([...requiredForms(String(visit.visit_number),String(visit.visit_mode)).filter(code=>!forms.some(f=>f.form_code===code&&f.status==='Submitted'&&Number(f.completion_pct)===100)),...forms.filter(f=>f.status!=='Submitted'||Number(f.completion_pct)!==100).map(f=>String(f.form_code))])];
+ const openQueries=await db.prepare("SELECT id,field_name,status FROM queries WHERE visit_id=? AND status NOT IN ('Closed','Cancelled')").all(visit.id);
+ if(incomplete.length||openQueries.length)return res.status(409).json({error:[incomplete.length?'Submit all incomplete forms ('+incomplete.length+').':'',openQueries.length?'Resolve '+openQueries.length+' outstanding query(s) through site response and CRA closure.':''].filter(Boolean).join(' '),incompleteForms:incomplete,openQueries});
+ if(visit.visit_status!=='Completed')return res.status(409).json({error:'Visit is not marked completed. Submit the latest complete visit before attesting.'});
  const key=process.env.SUPABASE_ANON_KEY||process.env.CLINXEL_PUBLISHABLE_KEY;
  let verified=false;
  try{
