@@ -83,11 +83,11 @@ apiRouter.post('/access/users', requirePermission('manage_access'), route(async 
   await logAudit({userId:req.authUser!.id,userName:req.authUser!.full_name,userRole:req.authUser!.role,action:'PROVISION_WORKSPACE',entityType:'user',entityId:id,newValue:role});
   res.status(201).json({id});
 }));
-apiRouter.get('/access/cros',requirePermission('manage_access'),route(async(_req,res)=>{
+apiRouter.get('/access/cros',requirePermission('manage_cro'),route(async(_req,res)=>{
  const rows=await getDb().prepare('SELECT id,code,name,created_at,site_ids_json AS "siteIds" FROM cro_organizations ORDER BY name').all();
  res.json(rows);
 }));
-apiRouter.post('/access/cros',requirePermission('manage_access'),route(async(req,res)=>{
+apiRouter.post('/access/cros',requirePermission('manage_cro'),route(async(req,res)=>{
  const db=getDb(),code=String(req.body.code||'').trim().toUpperCase(),name=String(req.body.name||'').trim();
  if(!/^[A-Z0-9_-]{2,30}$/.test(code)||!name||name.length>160)return res.status(400).json({error:'Enter a unique CRO code and organization name.'});
  if(await db.prepare('SELECT id FROM cro_organizations WHERE code=? OR lower(name)=lower(?)').get(code,name))return res.status(409).json({error:'CRO already exists.'});

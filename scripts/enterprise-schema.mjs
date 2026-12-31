@@ -1,6 +1,6 @@
 // Additive, private CLINXEL workspace release. Existing study and account grants remain intact.
 export function buildEnterpriseSql({test=false}={}) {
- const s='clinxel_pmp',r='clinxel_edge_runtime',admin=s+".clinxel_actor_role()='System Administrator'";
+ const s='clinxel_pmp',r='clinxel_edge_runtime',admin=s+".clinxel_actor_role()='System Administrator'",croRegistrar=s+".clinxel_actor_role() IN ('System Administrator','Sponsor')";
  return `
  CREATE TABLE IF NOT EXISTS ${s}.cro_organizations (
   id text PRIMARY KEY, code text NOT NULL UNIQUE, name text NOT NULL, created_at text NOT NULL, created_by text NOT NULL
@@ -9,9 +9,9 @@ export function buildEnterpriseSql({test=false}={}) {
  REVOKE ALL ON ${s}.cro_organizations FROM PUBLIC${test?'':', anon, authenticated'};
  GRANT SELECT, INSERT ON ${s}.cro_organizations TO ${r};
  DROP POLICY IF EXISTS cro_admin_read ON ${s}.cro_organizations;
- CREATE POLICY cro_admin_read ON ${s}.cro_organizations FOR SELECT TO ${r} USING (${admin});
+ CREATE POLICY cro_admin_read ON ${s}.cro_organizations FOR SELECT TO ${r} USING (${croRegistrar});
  DROP POLICY IF EXISTS cro_admin_create ON ${s}.cro_organizations;
- CREATE POLICY cro_admin_create ON ${s}.cro_organizations FOR INSERT TO ${r} WITH CHECK (${admin} AND created_by=current_setting('clinxel.actor_id',true));
+ CREATE POLICY cro_admin_create ON ${s}.cro_organizations FOR INSERT TO ${r} WITH CHECK (${croRegistrar} AND created_by=current_setting('clinxel.actor_id',true));
  ALTER TABLE ${s}.users ADD COLUMN IF NOT EXISTS cro_id text REFERENCES ${s}.cro_organizations(id);
  GRANT UPDATE(organization,cro_id,delegation_valid_to) ON ${s}.users TO ${r};
  GRANT UPDATE(valid_to) ON ${s}.user_site_assignments TO ${r};

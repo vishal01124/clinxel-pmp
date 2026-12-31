@@ -5,6 +5,7 @@ import { ROLE_NAV } from './lib/workspace';
 import { Layout } from './components/Layout';
 import { WorkspaceDashboard } from './pages/WorkspaceDashboard';
 const ManagementPage=lazy(()=>import('./pages/ManagementPage').then(m=>({default:m.ManagementPage})));
+const SponsorCroDirectory=lazy(()=>import('./pages/SponsorCroDirectory'));
 const AccessDirectoryPage=lazy(()=>import('./pages/AccessDirectoryPage').then(m=>({default:m.AccessDirectoryPage})));
 const DashboardPage=lazy(()=>import('./pages/DashboardPage').then(m=>({default:m.DashboardPage})));
 const SitesPage=lazy(()=>import('./pages/SitesPage').then(m=>({default:m.SitesPage})));
@@ -71,6 +72,7 @@ export function App({onSignOut,onChangePassword,initialSession}: {onSignOut?: ()
         {section === 'dashboard' && (isHostedStaging&&currentUser?<WorkspaceDashboard user={currentUser} onNavigate={handleNavigate}/>:<DashboardPage onNavigate={handleNavigate} />)}
         {section==='management'&&isHostedStaging&&<ManagementPage role={role}/>}
         {section==='access'&&isHostedStaging&&role==='System Administrator'&&<AccessDirectoryPage/>}
+        {section==='access'&&isHostedStaging&&role==='Sponsor'&&<SponsorCroDirectory/>}
         {section === 'sites' && <SitesPage canManage={canManage} />}
         {section === 'patients' && <PatientsPage key={filter?.participantId||filter?.tab||"registry"} initialFilter={filter} canEdit={canEdit} canEnterEdc={canEnterEdc} canReview={isHostedStaging&&role==='Principal Investigator'} />}
         {section === 'baseline' && <FollowupsPage key='baseline' baselineOnly canEdit={canEnterEdc} canContact={false}/>}{section === 'followups' && <FollowupsPage key='followups' initialFilter={filter} canEdit={canEnterEdc} canContact={canEdit} />}
@@ -81,7 +83,7 @@ export function App({onSignOut,onChangePassword,initialSession}: {onSignOut?: ()
         {section === 'deviations' && <DeviationsPage />}
         {section === 'documents' && <DocumentsPage />}
         {section === 'locks' && <LocksPage />}
-        {section === 'reports' && <ReportsPage canExport={!isHostedStaging||role==='Data Manager'} />}
+        {section === 'reports' && <ReportsPage canExport={!isHostedStaging||role==='Data Manager'} canChartExport={['Sponsor','System Administrator'].includes(role)} />}
         {section === 'audit' && <AuditTrailPage />}
         {section === 'phase0' && <Phase0Page />}
       </div></Suspense>

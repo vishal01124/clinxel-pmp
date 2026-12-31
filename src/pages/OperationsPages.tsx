@@ -1,3 +1,4 @@
+import {downloadChartWorkbook,pmpReportSheets} from '../lib/operationalReport';
 import React, { useEffect, useState } from 'react';
 import { CheckCircle2, Lock, Download, ShieldCheck, AlertTriangle, FileSignature } from 'lucide-react';
 import {EdcModal} from './EdcModal';
@@ -275,8 +276,9 @@ export const LocksPage: React.FC = () => {
   );
 };
 
-export const ReportsPage: React.FC<{canExport?:boolean}> = ({canExport=true}) => {
-  const [summary, setSummary] = useState<any>(null);const [reportError,setReportError]=useState('');
+export const ReportsPage: React.FC<{canExport?:boolean;canChartExport?:boolean}> = ({canExport=true,canChartExport=false}) => {
+  const [summary, setSummary] = useState<any>(null);const [reportError,setReportError]=useState(''),[exporting,setExporting]=useState(false);
+  const exportCharts=async()=>{setExporting(true);setReportError('');try{const [dash,fresh]=await Promise.all([apiFetch('/api/dashboard'),apiFetch('/api/reports/summary')]);downloadChartWorkbook('Lotus_PMP_Study_Report.xlsx',pmpReportSheets(dash,fresh));}catch(e){setReportError((e as Error).message)}finally{setExporting(false)}};
   useEffect(() => {
     apiFetch('/api/reports/summary').then(setSummary).catch(e=>setReportError(e.message));
   }, []);
@@ -294,7 +296,7 @@ export const ReportsPage: React.FC<{canExport?:boolean}> = ({canExport=true}) =>
           <h2 className="text-lg font-bold text-navy-900">Biostatistical Analysis & Regulatory Exports</h2>
           <p className="text-xs text-slate-500">Participant-level composite endpoint rates (preventing duplicate event counting).</p>
         </div>
-        <div className="flex flex-wrap gap-2 no-print">{summary&&<><button onClick={()=>exportToCsv('CLINXEL_Aggregate_Report.csv',aggregateRows)} className="border rounded px-3 py-2 text-xs font-semibold">Aggregate CSV</button><button onClick={()=>window.print()} className="border rounded px-3 py-2 text-xs font-semibold">Print / Save PDF</button></>}{canExport&&<button onClick={()=>void downloadParticipants().catch(e=>setReportError(e.message))} className="px-3.5 py-2 rounded-lg bg-teal-600 text-white text-xs font-semibold flex items-center gap-1.5">
+        <div className="flex flex-wrap gap-2 no-print">{canChartExport&&<button disabled={exporting} onClick={()=>void exportCharts()} className="bg-teal-700 text-white rounded-lg px-3 py-2 text-xs font-semibold flex items-center gap-2"><Download className="w-4 h-4"/>{exporting?'Preparing Excel…':'Excel report with charts'}</button>}{summary&&<><button onClick={()=>exportToCsv('CLINXEL_Aggregate_Report.csv',aggregateRows)} className="border rounded px-3 py-2 text-xs font-semibold">Aggregate CSV</button><button onClick={()=>window.print()} className="border rounded px-3 py-2 text-xs font-semibold">Print / Save PDF</button></>}{canExport&&<button onClick={()=>void downloadParticipants().catch(e=>setReportError(e.message))} className="px-3.5 py-2 rounded-lg bg-teal-600 text-white text-xs font-semibold flex items-center gap-1.5">
           <Download className="w-4 h-4" /> Export Registry CSV
         </button>}</div>
       </div>

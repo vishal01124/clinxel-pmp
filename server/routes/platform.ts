@@ -72,9 +72,9 @@ platformRouter.get('/portfolio',endpoint(async(a)=>{const p=await profile(a);ret
 platformRouter.post('/companies',endpoint(async(a,req)=>{
  const b=req.body||{},kind=b.kind,companyCode=code(b.code),name=txt(b.name,160),owner=txt(b.owner_sponsor_id,36)||null;
  need(['Sponsor','CRO'].includes(kind)&&companyCode&&name,'Organization type, code and name required.',400);
- need(kind==='Sponsor'?op(a)&&!owner:owner&&await can('company_admin',owner),'Only platform admin creates sponsors; a Sponsor Admin creates its CRO.');
+ need(kind==='Sponsor'?op(a)&&!owner:owner&&(op(a)||await can('company_admin',owner)),'Only platform admin creates sponsors; a Sponsor Admin creates its CRO.');
  if(owner)need((await one('companies','id=? AND kind=?',owner,'Sponsor')),'Sponsor not found.',404);
- need(!await one('companies','code=?',companyCode),'Company code already exists.',409);
+ need(!await one('companies',kind==='Sponsor'?"kind='Sponsor' AND code=?":"kind='CRO' AND owner_sponsor_id=? AND code=?",...(kind==='Sponsor'?[companyCode]:[owner,companyCode])),'Company code already exists for this organization.',409);
  const cid=id();await db().prepare('INSERT INTO '+S+'companies(id,code,name,kind,owner_sponsor_id,created_by) VALUES (?,?,?,?,?,?)').run(cid,companyCode,name,kind,owner,a.id);return {id:cid};
 }));
 platformRouter.post('/companies/:id/members',endpoint(async(a,req)=>{
@@ -109,7 +109,7 @@ async function attachStudyCro(a:Actor,sid:string,sponsorId:string,croId:string){
 platformRouter.post('/studies/:id/cros',endpoint(async(a,req)=>{
  const sid=String(req.params.id),b=req.body||{},st=await study(sid,true);need(await admin(sid));need(['Draft','Active'].includes(String(st.status)),'Study locked.',423);
  let croId=txt(b.cro_id,36);
- if(!croId){const c=code(b.code),name=txt(b.name,160);need(c&&name,'Select existing CRO or enter a unique CRO code and name.',400);need(!await one('companies','code=?',c),'Company code already exists.',409);croId=id();await db().prepare("INSERT INTO "+S+"companies(id,code,name,kind,owner_sponsor_id,created_by) VALUES (?,?,?,'CRO',?,?)").run(croId,c,name,st.sponsor_id,a.id);}
+ if(!croId){const c=code(b.code),name=txt(b.name,160);need(c&&name,'Select existing CRO or enter a unique CRO code and name.',400);need(!await one('companies',"kind='CRO' AND owner_sponsor_id=? AND code=?",st.sponsor_id,c),'CRO code already exists for this sponsor. Assign the existing CRO instead.',409);croId=id();await db().prepare("INSERT INTO "+S+"companies(id,code,name,kind,owner_sponsor_id,created_by) VALUES (?,?,?,'CRO',?,?)").run(croId,c,name,st.sponsor_id,a.id);}
  await attachStudyCro(a,sid,String(st.sponsor_id),croId);return {id:croId};
 }));
 platformRouter.get('/studies/:id',endpoint(async(a,req)=>{

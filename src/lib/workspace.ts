@@ -1,7 +1,7 @@
 import type { NavSection } from '../types';
 export const ROLE_NAV:Record<string,NavSection[]> = {
  'System Administrator':['dashboard','management','access','sites','reports','phase0'],
- 'Sponsor':['dashboard','management','reports'],
+ 'Sponsor':['dashboard','management','access','reports'],
  'CRO Project Manager':['dashboard','management','sites','monitoring','deviations','reports','phase0'],
  'Clinical Research Coordinator':['dashboard','management','sites','patients','baseline','followups','queries','safety','devices','deviations','documents'],
  'Clinical Research Associate':['dashboard','management','sites','patients','baseline','followups','queries','monitoring','safety','devices','deviations','documents'],

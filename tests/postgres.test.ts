@@ -13,9 +13,22 @@ import { normalizeStagingForm, requiredForms } from '../server/services/edcWorkf
 import {buildPlatformSql} from '../scripts/platform-schema.mjs';
 import { buildEnterpriseSql } from '../scripts/enterprise-schema.mjs';
 import { buildManagementSql } from '../scripts/management-schema.mjs';
+import {chartWorkbook,pmpReportSheets} from '../src/lib/operationalReport.js';
 import { buildWorkspaceScopeSql } from '../scripts/workspace-scope.mjs';
 import { seedStagingConfiguration } from '../server/db/stagingSeed.js';
 
+test('aggregate workbook contains native editable charts and typed site codes',()=>{
+ const report=pmpReportSheets({kpis:{totalEnrolled:3},charts:{siteRecruitment:[{site_code:'0001',hospital_name:'=Synthetic & hospital',enrolment_target:10,enrolled:3}]}},{maceParticipantCount:0,poceParticipantCount:1});
+ const bytes=chartWorkbook(report),view=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength),decoder=new TextDecoder(),parts:Record<string,string>={};
+ let i=0;while(view.getUint32(i,true)===0x04034b50){const len=view.getUint32(i+18,true),nameLen=view.getUint16(i+26,true),extraLen=view.getUint16(i+28,true),start=i+30+nameLen+extraLen;parts[decoder.decode(bytes.subarray(i+30,i+30+nameLen))]=decoder.decode(bytes.subarray(start,start+len));i=start+len;}
+ assert.ok(parts['xl/worksheets/sheet3.xml'].includes('0001'));
+ assert.ok(parts['xl/worksheets/sheet3.xml'].includes('=Synthetic &amp; hospital'));
+ assert.ok(!parts['xl/worksheets/sheet3.xml'].includes('<f>'));
+ assert.ok(parts['xl/charts/chart3.xml'].includes("$C$2:$C$2"));
+ assert.ok(parts['xl/charts/chart3.xml'].includes('<c:v>10</c:v>'));
+ assert.ok(parts['xl/drawings/_rels/drawing3.xml.rels'].includes('../charts/chart3.xml'));
+ assert.ok(!parts['xl/charts/chart2.xml']); // no invented enrollment trend
+});
 test('staging form calculation and conditional fields',()=>{
   assert.equal(normalizeStagingForm('DEMOGRAPHICS',{height_cm:170,weight_kg:68,bmi:999},'In-clinic').data.bmi,23.5);
   assert.equal(normalizeStagingForm('DEMOGRAPHICS',{weight_kg:68,bmi:999},'In-clinic').data.bmi,undefined);
@@ -155,7 +168,7 @@ test('isolated PostgreSQL schema, API reads, linked write workflows and rollback
       scoped=true;
       edgeServer = createEdgeApp().listen(0,'127.0.0.1'); await once(edgeServer,'listening');
       const edgeBase = 'http://127.0.0.1:' + (edgeServer.address() as {port:number}).port + '/clinxel-api';
-      const health=await fetch(edgeBase+'/health');assert.equal(health.status,200);const healthBody=await health.json();assert.equal(healthBody.performanceVersion,1);assert.equal(healthBody.clinicalWorkflowVersion,11);assert.equal(healthBody.portalWorkflowVersion,2);assert.equal(healthBody.enterpriseVersion,2);assert.equal(healthBody.platformVersion,1);assert.equal(healthBody.platformWorklistVersion,1);
+      const health=await fetch(edgeBase+'/health');assert.equal(health.status,200);const healthBody=await health.json();assert.equal(healthBody.performanceVersion,1);assert.equal(healthBody.clinicalWorkflowVersion,12);assert.equal(healthBody.portalWorkflowVersion,2);assert.equal(healthBody.enterpriseVersion,2);assert.equal(healthBody.platformVersion,1);assert.equal(healthBody.platformWorklistVersion,1);
       assert.equal((await fetch(edgeBase+'/api/users',{headers:{'x-user-id':'USR-01'}})).status,401);
       assert.equal((await fetch(edgeBase+'/api/users',{headers:{Authorization:'Bearer other-token'}})).status,401);
       assert.equal((await fetch(edgeBase+'/api/users',{headers:{Authorization:'Bearer staging-token',Origin:'https://example.org'}})).status,403);
@@ -191,6 +204,12 @@ test('isolated PostgreSQL schema, API reads, linked write workflows and rollback
       const registeredCro=await platform(p1+'/cros','sponsor',{code:'CRO-NEW',name:'Synthetic new CRO'});
       assert.equal((await platform(p1,'sponsor')).studyCros.length,2);
       await platform(p2+'/cros','finance',{cro_id:cro1.id},400);
+      const sameCodeOtherSponsor=await platform(p2+'/cros','finance',{code:'CRO-NEW',name:'Synthetic independent CRO'});
+      assert.notEqual(sameCodeOtherSponsor.id,registeredCro.id);
+      await platform(p1+'/cros','sponsor',{code:'CRO-NEW',name:'Duplicate'},409);
+      await platform(p1+'/cros','finance',{code:'NO-CROSS',name:'Denied'},404);
+      const operatorCro=await platform('/companies','staging',{kind:'CRO',owner_sponsor_id:c1.id,code:'OP-CRO',name:'Synthetic operator registered CRO'});
+      assert.ok((await platform('/portfolio','sponsor')).companies.some((c:any)=>c.id===operatorCro.id));
       const siteA=await platform(p1+'/sites','sponsor',{code:'0001',hospital:'Synthetic test facility',pi_name:'Test PI',ec_reference:'TEST-EC',status:'Active',target:10,cro_id:cro1.id});
       const siteB=await platform(p2+'/sites','finance',{code:'0001',hospital:'Synthetic test facility B',pi_name:'Test PI B',ec_reference:'TEST-EC-B',status:'Active',target:10});
       await platform(p1+'/sites/'+siteA.id+'/configuration','sponsor',{cro_id:registeredCro.id,ec_reference:'TEST-EC-CODE',expectedCroId:cro1.id,expectedEcReference:'TEST-EC',reason:'Synthetic configuration update'});
@@ -761,7 +780,12 @@ test('isolated PostgreSQL schema, API reads, linked write workflows and rollback
       const cro=await edgeApi('/access/cros','staging',{code:'CRO-TEST',name:'Synthetic CRO'},201);
       await edgeApi('/access/cros','staging',{code:'CRO-TEST',name:'Duplicate'},409);
       await edgeApi('/access/cros','crc',undefined,403);
-      await edgeApi('/access/cros','sponsor',{code:'OTHER-CRO',name:'No permission'},403);
+      const sponsoredCro=await edgeApi('/access/cros','sponsor',{code:'SPONSOR-CRO',name:'Synthetic sponsor registered CRO'},201);
+      assert.ok((await edgeApi('/access/cros','sponsor')).some((c:any)=>c.id===sponsoredCro.id));
+      await edgeApi('/access/cros/'+sponsoredCro.id+'/sites','sponsor',{siteIds:[site.id],reason:'No delegation authority'},403);
+      await edgeApi('/access/users','sponsor',undefined,403);
+      await edgeApi('/access/cros','crc',{code:'DENIED-CRO',name:'Denied'},403);
+      await edgeApi('/access/cros','sponsor',{code:'SPONSOR-CRO',name:'Duplicate'},409);
       assert.ok((await edgeApi('/access/cros','staging')).some((c:any)=>c.id===cro.id));
       const newSite=await edgeApi('/sites','staging',{site_code:'TEST03',hospital_name:'Third synthetic site',city:'Test city',state:'Test state',pi_name:'Test PI',status:'Pending Approval'},201);
       assert.ok(newSite.id);

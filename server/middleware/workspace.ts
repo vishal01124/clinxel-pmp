@@ -9,8 +9,8 @@ export const SITE_ROLES = ['Clinical Research Coordinator','Principal Investigat
 export const CRO_ROLES=['CRO Project Manager','Clinical Research Associate','Data Manager','QA Officer','Medical Monitor','Finance Officer'];
 export const SINGLE_SITE_ROLES = ['Clinical Research Coordinator','Principal Investigator'];
 export const ROLE_PERMISSIONS: Record<WorkspaceRole,string[]> = {
-  'System Administrator': ['manage_access','manage_sites','create'],
-  'Sponsor': [],
+  'System Administrator': ['manage_access','manage_cro','manage_sites','create'],
+  'Sponsor': ['manage_cro'],
   'CRO Project Manager': [],
   'Clinical Research Associate': ['raise_query','close_query','verify_sdv'],
   'Principal Investigator': ['create','review','record_eligibility','edit','respond_query'],
@@ -27,7 +27,7 @@ const common = ['/users','/study-config'];
 const clinicalReads = ['/dashboard','/sites','/participants','/participants/[^/]+/profile','/followups','/visits/[^/]+/ecrf','/queries','/queries/[^/]+/messages','/safety','/devices/ifu','/deviations','/documents'];
 const reads: Record<WorkspaceRole,string[]> = {
   'System Administrator': ['/dashboard','/sites','/access/users','/access/cros','/phase0/rtm','/reports/summary'],
-  'Sponsor': ['/dashboard','/reports/summary'],
+  'Sponsor': ['/dashboard','/reports/summary','/access/cros'],
   'CRO Project Manager': ['/dashboard','/sites','/monitoring','/deviations','/reports/summary','/phase0/rtm'],
   'Clinical Research Associate': [...clinicalReads,'/monitoring'],
   'Principal Investigator': [...clinicalReads],
@@ -39,7 +39,7 @@ const reads: Record<WorkspaceRole,string[]> = {
 };
 const writes: Record<WorkspaceRole,string[]> = {
   'System Administrator': ['/sites','/access/users','/access/users/[^/]+/status','/access/users/[^/]+/password','/access/users/[^/]+/assignment','/access/cros','/access/cros/[^/]+/sites'],
-  'Sponsor': [],
+  'Sponsor': ['/access/cros'],
   'CRO Project Manager': [],
   'Clinical Research Associate': ['/queries','/queries/[^/]+/close','/queries/[^/]+/reopen','/sdv/[^/]+','/sdv/[^/]+/field'],
   'Principal Investigator': ['/participants','/participants/[^/]+/details','/participants/[^/]+/consent','/participants/[^/]+/consent/return','/participants/[^/]+/eligibility','/participants/[^/]+/eligibility/supplement','/participants/[^/]+/eligibility/review','/participants/[^/]+/enroll','/participants/[^/]+/exit','/followups/[^/]+/calls','/followups/[^/]+/miss','/visits/[^/]+/ecrf/[^/]+','/queries/[^/]+/respond','/safety/ae'],

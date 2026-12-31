@@ -8,6 +8,9 @@ export function buildPlatformSql({test=false}={}){
  REVOKE ALL ON SCHEMA ${s} FROM PUBLIC${test?'':', anon, authenticated'};
  GRANT USAGE ON SCHEMA ${s} TO ${r};
  CREATE TABLE IF NOT EXISTS ${s}.companies(id text PRIMARY KEY,code text UNIQUE NOT NULL,name text NOT NULL,kind text NOT NULL CHECK(kind IN ('Sponsor','CRO')),owner_sponsor_id text REFERENCES ${s}.companies(id),created_by text NOT NULL, created_at timestamptz NOT NULL DEFAULT now());
+ ALTER TABLE ${s}.companies DROP CONSTRAINT IF EXISTS companies_code_key;
+ CREATE UNIQUE INDEX IF NOT EXISTS platform_sponsor_code_unique ON ${s}.companies(code) WHERE kind='Sponsor';
+ CREATE UNIQUE INDEX IF NOT EXISTS platform_cro_owner_code_unique ON ${s}.companies(owner_sponsor_id,code) WHERE kind='CRO';
  CREATE TABLE IF NOT EXISTS ${s}.company_users(company_id text REFERENCES ${s}.companies(id),user_id text NOT NULL,full_name text NOT NULL,email text NOT NULL,role text NOT NULL CHECK(role IN ('Sponsor Admin','Sponsor Reviewer')),active boolean NOT NULL DEFAULT true,created_by text NOT NULL,PRIMARY KEY(company_id,user_id));
  CREATE TABLE IF NOT EXISTS ${s}.studies(id text PRIMARY KEY,sponsor_id text NOT NULL REFERENCES ${s}.companies(id),code text NOT NULL,title text NOT NULL,protocol_version text NOT NULL,protocol_reference text NOT NULL,target integer NOT NULL CHECK(target>0),status text NOT NULL DEFAULT 'Draft' CHECK(status IN ('Draft','Active','Locked','Closed')),created_by text NOT NULL,created_at timestamptz NOT NULL DEFAULT now(),UNIQUE(sponsor_id,code),UNIQUE(sponsor_id,id));
  CREATE TABLE IF NOT EXISTS ${s}.sites(id text PRIMARY KEY,study_id text NOT NULL REFERENCES ${s}.studies(id),cro_id text REFERENCES ${s}.companies(id),code text NOT NULL,hospital text NOT NULL,pi_name text NOT NULL,ec_reference text NOT NULL DEFAULT '',target integer NOT NULL CHECK(target>0),status text NOT NULL CHECK(status IN ('Pending','Active','Suspended')),UNIQUE(study_id,code),UNIQUE(study_id,id));
