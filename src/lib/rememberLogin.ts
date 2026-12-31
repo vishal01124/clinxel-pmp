@@ -26,3 +26,19 @@ export async function offerBrowserPasswordSave(email:string,password:string):Pro
   }
  }catch{/* A declined or unsupported browser save must not block authentication. */}
 }
+
+
+// Only ask the browser for a password belonging to the selected remembered account.
+// The browser controls consent and availability; this never signs in or persists a password.
+export async function readBrowserPassword(email:string,mediation:'silent'|'required'='silent'):Promise<string|null> {
+ const account=email.trim().toLowerCase();
+ if(!account)return null;
+ try{
+  const PasswordCredential=(window as Window & {PasswordCredential?:unknown}).PasswordCredential;
+  if(!window.isSecureContext||!PasswordCredential||!navigator.credentials?.get)return null;
+  const credential=await navigator.credentials.get({password:true,mediation} as CredentialRequestOptions & {password:boolean});
+  if(!credential||credential.type!=='password'||credential.id.trim().toLowerCase()!==account)return null;
+  const password=(credential as Credential & {password?:unknown}).password;
+  return typeof password==='string'&&password?password:null;
+ }catch{return null;}
+}
