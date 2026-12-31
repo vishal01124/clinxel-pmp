@@ -4,7 +4,7 @@ import crypto from 'node:crypto';
 import {getDb,logAudit,CLINXEL_PROJECT_REF} from '../db/connection.js';
 import {route} from '../middleware/route.js';
 import {SITE_ROLES,ROLES} from '../middleware/workspace.js';
-import {PROTOCOL_FORMS,safeDefinition,Definition} from '../services/protocolForms.js';
+import {PROTOCOL_FORMS,protocolFormsForVisit,FOLLOWUP_SAFETY_DEFINITION,safeDefinition,Definition} from '../services/protocolForms.js';
 import {requiredForms} from '../services/edcWorkflow.js';
 import {validDate} from '../services/screeningWorkflow.js';
 
@@ -56,7 +56,7 @@ function publicRecord(r:any,role:string,actor:string){
 }
 export async function dynamicDefinitions(visitNo:string){
  const rows=await getDb().prepare("SELECT id,payload_json FROM management_records WHERE kind='crf' AND status='Approved'").all();
- const defs:Record<string,Definition>={...PROTOCOL_FORMS};
+ const defs:Record<string,Definition>=protocolFormsForVisit(visitNo);
  for(const row of rows){const d=safeDefinition(parse(row.payload_json).definition);if(d)defs['CUSTOM_'+String(row.id).replaceAll('-','')]=d;}
  return Object.fromEntries(Object.entries(defs).filter(([,d])=>d.visits.includes(visitNo)));
 }
@@ -86,7 +86,7 @@ managementRouter.get('/management',route(async(req,res)=>{
  const study=await db.prepare('SELECT study_id,study_title,protocol_version,protocol_date,study_design,planned_enrolment,followup_duration_months,ctri_number,sponsor,cro FROM study_config LIMIT 1').get();
  res.json({userRole:a.role,records:rows,sites:siteList,study,control:records.find(r=>r.id==='study-control')?.status||'Open',
   rules:Object.fromEntries(Object.entries(rules).filter(([k])=>visibleKind(k,a.role)).map(([k,v])=>[k,{create:v.create.includes(a.role)&&(![PM,DM,QA,FIN].includes(a.role)||Boolean(a.cro_id)),review:canReviewRole(v.review,a.role),site:!!v.site}])),
-  protocolForms: a.role===FIN?{}:PROTOCOL_FORMS,validationCases:a.role===FIN?{}:validationCases,
+  protocolForms: a.role===FIN?{}:{...PROTOCOL_FORMS,PMP_SAFETY_REVIEW_V2:{...PROTOCOL_FORMS.PMP_SAFETY_REVIEW_V2,visits:['V0']},PMP_SAFETY_REVIEW_V2_FOLLOWUP:FOLLOWUP_SAFETY_DEFINITION},validationCases:a.role===FIN?{}:validationCases,
   readiness:[SP,ADMIN].includes(a.role)?await readiness():null});
 }));
 managementRouter.post('/management',route(async(req,res)=>{

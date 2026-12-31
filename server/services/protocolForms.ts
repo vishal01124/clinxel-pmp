@@ -18,6 +18,28 @@ export const PROTOCOL_FORMS:Record<string,Definition>={
  ...[['ae','New adverse event'],['sae','Serious adverse event'],['device_related','Suspected device-related event'],['cardiac_death','Cardiac death'],['death','All-cause death'],['mi','Myocardial infarction'],['non_target_mi','Non-target vessel MI'],['tlr','Target lesion revascularization'],['tvr','Target vessel revascularization'],['stroke','Stroke'],['thrombosis','Stent thrombosis'],['restenosis','Stent restenosis'],['non_tlr','Non-target lesion revascularization'],['non_tvr','Non-target vessel revascularization'],['tlf','Target lesion failure']].map(([k,l])=>flag(k,l)),field('event_refs','Safety record references / none documented')]},
  PMP_MEDICATION_DETAIL_V2:{title:'Medication reconciliation',visits:all,source:'Table III/V, §6.6',fields:[field('med_status','Medication review','select',['Reviewed','Unavailable','Not prescribed']),field('antiplatelets','Antiplatelet agents / documented status'),field('other_meds','Other prescribed or OTC medications / none documented'),field('changes','Changes, dates, reasons / none documented')]},
 };
+// Short follow-up screening (V1–V7). Same stored form code so previously
+// submitted forms, queries, signatures and historical endpoint values remain linked.
+export const FOLLOWUP_SAFETY_FIELDS=['ae','sae','device_related','cardiac_death','death','mi'] as const;
+export const FOLLOWUP_SAFETY_DEFINITION:Definition={
+ ...PROTOCOL_FORMS.PMP_SAFETY_REVIEW_V2,
+ visits:all.filter(v=>v!=='V0'),
+ fields:PROTOCOL_FORMS.PMP_SAFETY_REVIEW_V2.fields.filter(f=>(FOLLOWUP_SAFETY_FIELDS as readonly string[]).includes(f.key)),
+};
+export function protocolFormsForVisit(visitNo:string):Record<string,Definition>{
+ return {...PROTOCOL_FORMS,...(visitNo!=='V0'?{PMP_SAFETY_REVIEW_V2:FOLLOWUP_SAFETY_DEFINITION}:{})};
+}
+// Preserve historical fields on corrections; reject stale clients trying to write
+// hidden fields. Never silently turn an old positive endpoint into an absent/No value.
+export function preserveFollowupSafetyHistory(raw:Record<string,unknown>,normalized:Record<string,unknown>,previous:Record<string,unknown>){
+ const historical=PROTOCOL_FORMS.PMP_SAFETY_REVIEW_V2.fields.filter(f=>!(FOLLOWUP_SAFETY_FIELDS as readonly string[]).includes(f.key));
+ const changed:string[]=[];
+ for(const f of historical){
+  if(Object.hasOwn(raw,f.key)&&raw[f.key]!==previous[f.key]&&raw[f.key]!==undefined)changed.push(f.key);
+  if(Object.hasOwn(previous,f.key))normalized[f.key]=previous[f.key];
+ }
+ return changed;
+}
 export function safeDefinition(raw:any):Definition|null{
  if(!raw||typeof raw.title!=='string'||!raw.title.trim()||raw.title.length>100||typeof raw.source!=='string'||!raw.source.trim()||raw.source.length>200||!Array.isArray(raw.visits)||!raw.visits.length||raw.visits.some((x:any)=>!all.includes(x))||!Array.isArray(raw.fields)||!raw.fields.length||raw.fields.length>40)return null;
  const seen=new Set<string>(),fields:Field[]=[];

@@ -5,7 +5,7 @@ import { getDb, logAudit, CLINXEL_PROJECT_REF } from '../db/connection.js';
 import { route } from '../middleware/route.js';
 import { attachAuthUser, requirePermission, AUTH_UUID } from '../middleware/auth.js';
 import { managementRouter,dynamicDefinitions } from './management.js';
-import { normalizeProtocolForm, REPEAT_GROUPS, flattenSavedFields } from '../services/protocolForms.js';
+import { normalizeProtocolForm, REPEAT_GROUPS, flattenSavedFields, preserveFollowupSafetyHistory } from '../services/protocolForms.js';
 import { screeningRouter, returnProspectiveReview } from './screening.js';
 import { FORM_FIELDS, normalizeStagingForm, requiredForms } from '../services/edcWorkflow.js';
 import { ELIGIBILITY_CRITERIA, eligibilityMode, allowedSite, validDate, currentDate } from '../services/screeningWorkflow.js';
@@ -846,6 +846,10 @@ async function writeEdcForm(req:Request,visitId:string,entry:EdcEntry,visit:Reco
     const custom=definition?normalizeProtocolForm(formCode,definition,data):null;
     if(custom?.invalid.length)return edcResult(400,{error:'Invalid fields: '+custom.invalid.join(', ')});
     const normalized=custom?{...custom,badNumber:undefined}:normalizeStagingForm(formCode,data,visitMode);
+    if(formCode==='PMP_SAFETY_REVIEW_V2'&&visit.visit_number!=='V0'){
+      const historicalChanges=preserveFollowupSafetyHistory(data,normalized.data,existing?JSON.parse(String(existing.data_json)):{});
+      if(historicalChanges.length)return edcResult(409,{error:'Follow-up screening now has six fields. Reload the latest form; historical endpoint entries are preserved.'});
+    }
     data=normalized.data;calculatedCompletion=normalized.completion;
     if(existing){
       const prior=JSON.parse(String(existing.data_json));

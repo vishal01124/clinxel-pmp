@@ -155,7 +155,7 @@ test('isolated PostgreSQL schema, API reads, linked write workflows and rollback
       scoped=true;
       edgeServer = createEdgeApp().listen(0,'127.0.0.1'); await once(edgeServer,'listening');
       const edgeBase = 'http://127.0.0.1:' + (edgeServer.address() as {port:number}).port + '/clinxel-api';
-      const health=await fetch(edgeBase+'/health');assert.equal(health.status,200);const healthBody=await health.json();assert.equal(healthBody.performanceVersion,1);assert.equal(healthBody.clinicalWorkflowVersion,10);assert.equal(healthBody.portalWorkflowVersion,2);assert.equal(healthBody.enterpriseVersion,2);assert.equal(healthBody.platformVersion,1);assert.equal(healthBody.platformWorklistVersion,1);
+      const health=await fetch(edgeBase+'/health');assert.equal(health.status,200);const healthBody=await health.json();assert.equal(healthBody.performanceVersion,1);assert.equal(healthBody.clinicalWorkflowVersion,11);assert.equal(healthBody.portalWorkflowVersion,2);assert.equal(healthBody.enterpriseVersion,2);assert.equal(healthBody.platformVersion,1);assert.equal(healthBody.platformWorklistVersion,1);
       assert.equal((await fetch(edgeBase+'/api/users',{headers:{'x-user-id':'USR-01'}})).status,401);
       assert.equal((await fetch(edgeBase+'/api/users',{headers:{Authorization:'Bearer other-token'}})).status,401);
       assert.equal((await fetch(edgeBase+'/api/users',{headers:{Authorization:'Bearer staging-token',Origin:'https://example.org'}})).status,403);
@@ -647,12 +647,31 @@ test('isolated PostgreSQL schema, API reads, linked write workflows and rollback
       follow.data.assessment_result='Normal';
       await edgeApi('/visits/'+v1.id+'/ecrf/FOLLOWUP_CLINICAL','created',follow);
       let savedFollow=await edgeApi('/visits/'+v1.id+'/ecrf','created');assert.equal(savedFollow.visit.visit_status,'In Progress');assert.equal(JSON.parse(savedFollow.forms[0].data_json).abnormal_details,undefined);
+      const safetyCode='PMP_SAFETY_REVIEW_V2',sixSafety=['ae','sae','device_related','cardiac_death','death','mi'];
+      assert.deepEqual(savedFollow.definitions[safetyCode].fields.map((f:any)=>f.key),sixSafety);
+      assert.equal(initialEdc.definitions[safetyCode].fields.length,PROTOCOL_FORMS[safetyCode].fields.length);
+      assert.ok(initialEdc.definitions[safetyCode].fields.some((f:any)=>f.key==='tlr'));
       for(const code of ['PMP_MEDICATION_DETAIL_V2','PMP_SAFETY_REVIEW_V2']){
         const d=savedFollow.definitions[code];
         const values=Object.fromEntries(d.fields.map((f:any)=>[f.key,f.type==='select'?(f.options.includes('No')?'No':f.options[0]):'synthetic source record']));
         await edgeApi('/visits/'+v1.id+'/ecrf/'+code,'created',{...follow,expectedVisitVersion:savedFollow.visit.version,data:values});
         savedFollow=await edgeApi('/visits/'+v1.id+'/ecrf','created');
       }
+      assert.equal(savedFollow.visit.visit_status,'Completed');
+      // The six-field follow-up form doesn't drop recorded historical endpoints.
+      const safetySaved=savedFollow.forms.find((f:any)=>f.form_code===safetyCode);
+      const sixValues=JSON.parse(safetySaved.data_json);
+      assert.deepEqual(Object.keys(sixValues),sixSafety);
+      scoped=false;
+      await pg.query("UPDATE clinxel_pmp.ecrf_forms SET data_json=$1 WHERE id=$2",[JSON.stringify({...sixValues,tlr:'Yes',event_refs:'Historical synthetic source'}),safetySaved.id]);
+      scoped=true;
+      const safetyCorrection={...follow,expectedVisitVersion:savedFollow.visit.version,expectedVersion:safetySaved.version,correctionReason:'Synthetic follow-up correction'};
+      await edgeApi('/visits/'+v1.id+'/ecrf/'+safetyCode,'created',{...safetyCorrection,data:{...sixValues,device_related:'Yes'}},400);
+      await edgeApi('/visits/'+v1.id+'/ecrf/'+safetyCode,'created',{...safetyCorrection,data:{...sixValues,tlr:'No'}},409);
+      await edgeApi('/visits/'+v1.id+'/ecrf/'+safetyCode,'created',{...safetyCorrection,data:{...sixValues,ae:'Yes'}});
+      savedFollow=await edgeApi('/visits/'+v1.id+'/ecrf','created');
+      const retained=JSON.parse(savedFollow.forms.find((f:any)=>f.form_code===safetyCode).data_json);
+      assert.equal(retained.ae,'Yes');assert.equal(retained.tlr,'Yes');assert.equal(retained.event_refs,'Historical synthetic source');
       assert.equal(savedFollow.visit.visit_status,'Completed');
       // Management workflow, separation of duties and site-scope.
       const management=await edgeApi('/management','sponsor');assert.equal(management.control,'Open');
