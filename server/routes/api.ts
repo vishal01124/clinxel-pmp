@@ -1,5 +1,6 @@
 import { Router, Request, Response } from 'express';
 import crypto from 'node:crypto';
+import { sponsorInsights } from '../services/sponsorInsights.js';
 import { readBundle } from '../db/readBundle.js';
 import { getDb, logAudit, CLINXEL_PROJECT_REF } from '../db/connection.js';
 import { route } from '../middleware/route.js';
@@ -1470,4 +1471,9 @@ apiRouter.get('/reports/summary', route(async (_req: Request, res: Response) => 
     brandDist,
     vesselDist,
   });
+}));
+
+apiRouter.get('/reports/sponsor-insights', route(async (req,res)=>{
+ if(!['Sponsor','System Administrator'].includes(req.authUser?.role||''))return res.status(403).json({error:'Sponsor access required.'});
+ res.json(await sponsorInsights());
 }));

@@ -30,6 +30,9 @@ export type NavSection =
   | 'deviations'
   | 'documents'
   | 'locks'
+  | 'analysis'
+  | 'quality'
+  | 'demo'
   | 'reports'
   | 'audit'
   | 'phase0';

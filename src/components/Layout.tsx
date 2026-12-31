@@ -12,6 +12,7 @@ import {
   FolderLock,
   Lock,
   BarChart3,
+  FlaskConical,
   History,
   FileSpreadsheet,
   ShieldCheck,
@@ -72,6 +73,9 @@ const NAV_GROUPS: Array<{
     items: [
       { id: 'locks', title: 'Freeze & DB Lock', icon: Lock },
       { id: 'reports', title: 'Biostats & Export', icon: BarChart3 },
+      { id: 'analysis', title: 'Statistical Analysis', icon: BarChart3 },
+      { id: 'quality', title: 'Data Quality Center', icon: ClipboardCheck },
+      { id: 'demo', title: 'Demo Mode', icon: FlaskConical },
       { id: 'audit', title: 'Audit Trail', icon: History },
       { id: 'phase0', title: 'Phase 0 RTM & Gaps', icon: FileSpreadsheet },
     ],

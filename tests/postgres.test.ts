@@ -13,10 +13,23 @@ import { normalizeStagingForm, requiredForms } from '../server/services/edcWorkf
 import {buildPlatformSql} from '../scripts/platform-schema.mjs';
 import { buildEnterpriseSql } from '../scripts/enterprise-schema.mjs';
 import { buildManagementSql } from '../scripts/management-schema.mjs';
+import {demoInsights,platformInsights,percent,wilson,sum} from '../src/lib/sponsorInsights.js';
 import {chartWorkbook,pmpReportSheets} from '../src/lib/operationalReport.js';
 import { buildWorkspaceScopeSql } from '../scripts/workspace-scope.mjs';
 import { seedStagingConfiguration } from '../server/db/stagingSeed.js';
 
+test('sponsor analysis calculations and isolated demo scenarios',()=>{
+ assert.equal(percent(0,0),null);assert.equal(percent(5,10),50);
+ assert.equal(wilson(0,0),null);assert.equal(wilson(11,10),null);
+ assert.deepEqual(wilson(5,10),[23.7,76.3]);
+ const demo=demoInsights(),backlog=demoInsights(true);
+ assert.equal(sum(demo.siteRows,'enrolled'),demo.cohort.enrolled);
+ assert.equal(sum(demo.trend,'enrolled'),demo.cohort.enrolled);
+ assert.ok(sum(backlog.siteRows,'queries')>sum(demo.siteRows,'queries'));
+ assert.equal(demo.demo,true);assert.ok(demo.siteRows.every(x=>x.site.startsWith('DEMO-')));
+ const platform=platformInsights({study:{code:'TEST',title:'Synthetic',target:10},stats:{enrolled:1},sites:[{id:'one',code:'0001',target:10}],siteStats:[{site_id:'one',enrolled:1,submitted:2,sdv:1,verified:1,queries:1}],overdue:[{site_id:'one',overdue:1}]});
+ assert.equal(platform.siteRows[0].overdue_queries,1);assert.equal(platform.endpoints,undefined);
+});
 test('aggregate workbook contains native editable charts and typed site codes',()=>{
  const report=pmpReportSheets({kpis:{totalEnrolled:3},charts:{siteRecruitment:[{site_code:'0001',hospital_name:'=Synthetic & hospital',enrolment_target:10,enrolled:3}]}},{maceParticipantCount:0,poceParticipantCount:1});
  const bytes=chartWorkbook(report),view=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength),decoder=new TextDecoder(),parts:Record<string,string>={};
@@ -168,7 +181,7 @@ test('isolated PostgreSQL schema, API reads, linked write workflows and rollback
       scoped=true;
       edgeServer = createEdgeApp().listen(0,'127.0.0.1'); await once(edgeServer,'listening');
       const edgeBase = 'http://127.0.0.1:' + (edgeServer.address() as {port:number}).port + '/clinxel-api';
-      const health=await fetch(edgeBase+'/health');assert.equal(health.status,200);const healthBody=await health.json();assert.equal(healthBody.performanceVersion,1);assert.equal(healthBody.clinicalWorkflowVersion,12);assert.equal(healthBody.portalWorkflowVersion,2);assert.equal(healthBody.enterpriseVersion,2);assert.equal(healthBody.platformVersion,1);assert.equal(healthBody.platformWorklistVersion,1);
+      const health=await fetch(edgeBase+'/health');assert.equal(health.status,200);const healthBody=await health.json();assert.equal(healthBody.performanceVersion,1);assert.equal(healthBody.clinicalWorkflowVersion,13);assert.equal(healthBody.portalWorkflowVersion,2);assert.equal(healthBody.enterpriseVersion,2);assert.equal(healthBody.platformVersion,1);assert.equal(healthBody.platformWorklistVersion,1);
       assert.equal((await fetch(edgeBase+'/api/users',{headers:{'x-user-id':'USR-01'}})).status,401);
       assert.equal((await fetch(edgeBase+'/api/users',{headers:{Authorization:'Bearer other-token'}})).status,401);
       assert.equal((await fetch(edgeBase+'/api/users',{headers:{Authorization:'Bearer staging-token',Origin:'https://example.org'}})).status,403);
@@ -348,6 +361,14 @@ test('isolated PostgreSQL schema, API reads, linked write workflows and rollback
       assert.equal(sponsorDashboard.kpis.totalSites,2);assert.equal(sponsorDashboard.kpis.totalEnrolled,2);
       assert.equal(sponsorDashboard.worklist.length,0);
       assert.equal(queryCount-before,3,'Hosted dashboard must use just three database statements');
+      const insights=await edgeApi('/reports/sponsor-insights','sponsor');
+      assert.equal(insights.cohort.enrolled,2);assert.equal(insights.cohort.age_n,2);
+      assert.equal(insights.siteRows.length,2);assert.equal(sum(insights.siteRows,'enrolled'),2);
+      assert.ok(!JSON.stringify(insights).includes('Synthetic participant'));
+      await edgeApi('/reports/sponsor-insights','crc',undefined,403);
+      await edgeApi('/reports/sponsor-insights','cra',undefined,403);
+      await edgeApi('/reports/sponsor-insights','dm',undefined,403);
+      assert.equal((await edgeApi('/reports/sponsor-insights','staging')).cohort.enrolled,2);
       before=queryCount;
       const crcDashboard=await edgeApi('/dashboard','crc');
       assert.equal(crcDashboard.kpis.totalSites,1);assert.equal(crcDashboard.kpis.totalEnrolled,1);

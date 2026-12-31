@@ -5,10 +5,10 @@ import {ROLE_LABEL,ROLE_NAV,portalForRole} from '../lib/workspace';
 import type {LucideIcon} from 'lucide-react';
 import type {NavSection,NavFilter,UserAccount} from '../types';
 const cards:Record<string,[string,NavSection][]> = {
- 'System Administrator':[['Manage site & CRO teams','access'],['Site master & EC approvals','sites'],['Study oversight & approvals','management'],['Biostatistics & reports','reports']],
+ 'System Administrator':[['Manage site & CRO teams','access'],['Site master & EC approvals','sites'],['Study oversight & approvals','management'],['Biostatistics & reports','reports'],['Statistical Analysis Engine','analysis'],['Data Quality Center','quality'],['Demo Mode','demo']],
  'Clinical Research Coordinator':[['Patient registration & EDC','patients'],['Baseline EDC (V0)','baseline'],['Scheduled follow-ups','followups'],['Respond to queries','queries'],['Safety case entry','safety']],
  'Clinical Research Associate':[['Assigned site monitoring / SDV','monitoring'],['Review participant eCRFs','patients'],['Baseline EDC (V0)','baseline'],['Raise and close queries','queries']],
- 'Sponsor':[['Register CRO organizations','access'],['Study oversight & approvals','management'],['Study-level aggregate reports','reports']],
+ 'Sponsor':[['Register CRO organizations','access'],['Study oversight & approvals','management'],['Study-level aggregate reports','reports'],['Statistical Analysis Engine','analysis'],['Data Quality Center','quality'],['Demo Mode','demo']],
  'Principal Investigator':[['Patient registration & EDC','patients'],['Baseline EDC (V0)','baseline'],['Scheduled follow-ups','followups'],['Respond to queries','queries'],['Safety case entry','safety']],
 };
 const icons:Partial<Record<NavSection,LucideIcon>>={access:Users,sites:Building2,management:FileSpreadsheet,reports:BarChart3,patients:Users,baseline:ClipboardCheck,followups:CalendarClock,queries:MessageSquareWarning,safety:Activity,monitoring:ClipboardCheck};

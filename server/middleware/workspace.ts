@@ -26,8 +26,8 @@ export function workspaceRole(value: unknown): value is WorkspaceRole {
 const common = ['/users','/study-config'];
 const clinicalReads = ['/dashboard','/sites','/participants','/participants/[^/]+/profile','/followups','/visits/[^/]+/ecrf','/queries','/queries/[^/]+/messages','/safety','/devices/ifu','/deviations','/documents'];
 const reads: Record<WorkspaceRole,string[]> = {
-  'System Administrator': ['/dashboard','/sites','/access/users','/access/cros','/phase0/rtm','/reports/summary'],
-  'Sponsor': ['/dashboard','/reports/summary','/access/cros'],
+  'System Administrator': ['/dashboard','/sites','/access/users','/access/cros','/phase0/rtm','/reports/summary','/reports/sponsor-insights'],
+  'Sponsor': ['/dashboard','/reports/summary','/reports/sponsor-insights','/access/cros'],
   'CRO Project Manager': ['/dashboard','/sites','/monitoring','/deviations','/reports/summary','/phase0/rtm'],
   'Clinical Research Associate': [...clinicalReads,'/monitoring'],
   'Principal Investigator': [...clinicalReads],

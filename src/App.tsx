@@ -18,6 +18,7 @@ const MonitoringPage=lazy(()=>import('./pages/OperationsPages').then(m=>({defaul
 const DeviationsPage=lazy(()=>import('./pages/OperationsPages').then(m=>({default:m.DeviationsPage})));
 const DocumentsPage=lazy(()=>import('./pages/OperationsPages').then(m=>({default:m.DocumentsPage})));
 const LocksPage=lazy(()=>import('./pages/OperationsPages').then(m=>({default:m.LocksPage})));
+const SponsorInsights=lazy(()=>import('./pages/SponsorInsights'));
 const ReportsPage=lazy(()=>import('./pages/OperationsPages').then(m=>({default:m.ReportsPage})));
 const AuditTrailPage=lazy(()=>import('./pages/OperationsPages').then(m=>({default:m.AuditTrailPage})));
 const Phase0Page=lazy(()=>import('./pages/OperationsPages').then(m=>({default:m.Phase0Page})));
@@ -83,6 +84,9 @@ export function App({onSignOut,onChangePassword,initialSession}: {onSignOut?: ()
         {section === 'deviations' && <DeviationsPage />}
         {section === 'documents' && <DocumentsPage />}
         {section === 'locks' && <LocksPage />}
+        {['Sponsor','System Administrator'].includes(role)&&section==='analysis'&&<SponsorInsights mode='analysis'/>}
+        {['Sponsor','System Administrator'].includes(role)&&section==='quality'&&<SponsorInsights mode='quality'/>}
+        {['Sponsor','System Administrator'].includes(role)&&section==='demo'&&<SponsorInsights mode='demo'/>}
         {section === 'reports' && <ReportsPage canExport={!isHostedStaging||role==='Data Manager'} canChartExport={['Sponsor','System Administrator'].includes(role)} />}
         {section === 'audit' && <AuditTrailPage />}
         {section === 'phase0' && <Phase0Page />}
