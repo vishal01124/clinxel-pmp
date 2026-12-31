@@ -155,7 +155,7 @@ test('isolated PostgreSQL schema, API reads, linked write workflows and rollback
       scoped=true;
       edgeServer = createEdgeApp().listen(0,'127.0.0.1'); await once(edgeServer,'listening');
       const edgeBase = 'http://127.0.0.1:' + (edgeServer.address() as {port:number}).port + '/clinxel-api';
-      const health=await fetch(edgeBase+'/health');assert.equal(health.status,200);const healthBody=await health.json();assert.equal(healthBody.performanceVersion,1);assert.equal(healthBody.clinicalWorkflowVersion,9);assert.equal(healthBody.portalWorkflowVersion,2);assert.equal(healthBody.enterpriseVersion,2);assert.equal(healthBody.platformVersion,1);assert.equal(healthBody.platformWorklistVersion,1);
+      const health=await fetch(edgeBase+'/health');assert.equal(health.status,200);const healthBody=await health.json();assert.equal(healthBody.performanceVersion,1);assert.equal(healthBody.clinicalWorkflowVersion,10);assert.equal(healthBody.portalWorkflowVersion,2);assert.equal(healthBody.enterpriseVersion,2);assert.equal(healthBody.platformVersion,1);assert.equal(healthBody.platformWorklistVersion,1);
       assert.equal((await fetch(edgeBase+'/api/users',{headers:{'x-user-id':'USR-01'}})).status,401);
       assert.equal((await fetch(edgeBase+'/api/users',{headers:{Authorization:'Bearer other-token'}})).status,401);
       assert.equal((await fetch(edgeBase+'/api/users',{headers:{Authorization:'Bearer staging-token',Origin:'https://example.org'}})).status,403);
@@ -550,7 +550,52 @@ test('isolated PostgreSQL schema, API reads, linked write workflows and rollback
       assert.equal(rechecked.forms.find((f:any)=>f.form_code==='VITALS').version,revision);
       assert.equal(rechecked.queries.find((q:any)=>q.id===legacyId).status,'Closed');
       assert.equal(rechecked.queries.find((q:any)=>q.id===human.id).status,'Open');
-      const blockedAttest=await edgeApi('/pi-sign/'+v0.id,'pi',{confirm:true,password:'synthetic-pi-password',expectedVersion:rechecked.visit.version},409);
+      // Regression: a site response alone is not closure. Explicit recheck can close
+      // only corrected automatic flags, preserving the original response and monitor queries.
+      const answeredId='QRY-ANSWERED-SYSTEM-SYNTHETIC',legacyWindowId='QRY-LEGACY-WINDOW-SYNTHETIC',reopenedId='QRY-REOPENED-SYSTEM-SYNTHETIC';
+      scoped=false;
+      for(const [id,form,field,description,category] of [
+        [answeredId,'VITALS','systolic_bp',autoQuery.description,'Out-of-range value'],
+        [legacyWindowId,'VITALS','actual_visit_date','Actual visit date is outside the scheduled visit window. Review the reason.','Visit window review'],
+        [reopenedId,'VITALS','systolic_bp',autoQuery.description,'Out-of-range value'],
+      ])await pg.query("INSERT INTO clinxel_pmp.queries(id,site_id,participant_record_id,visit_id,form_code,field_name,description,category,status,raised_by,raised_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'Open','System Edit Check',$9)",[id,site2.id,rechecked.visit.participant_record_id,v0.id,form,field,description,category,new Date().toISOString()]);
+      scoped=true;
+      const windowId=rechecked.queries.find((q:any)=>q.field_name==='actual_visit_date').id;
+      for(const id of [answeredId,windowId,legacyWindowId,reopenedId]){
+        await new Promise(r=>setTimeout(r,5));
+        await edgeApi('/queries/'+id+'/respond','pi',{message:'Synthetic source correction recorded'});
+      }
+      await edgeApi('/queries/'+reopenedId+'/reopen','dm',{reason:'Independent reviewer requests more evidence'});
+      await edgeApi('/queries/'+reopenedId+'/respond','pi',{message:'Synthetic response after reopening'});
+      const recheckRequest={expectedVisitVersion:rechecked.visit.version,expectedVitalVersion:revision};
+      await edgeApi(edcPath+'/recheck-system-queries','crc',recheckRequest,404);
+      await edgeApi(edcPath+'/recheck-system-queries','cra',recheckRequest,403);
+      await edgeApi(edcPath+'/recheck-system-queries','pi',{...recheckRequest,expectedVitalVersion:revision-1},409);
+      // Re-open the actual date discrepancy; valid numeric corrections can still
+      // clear independently, but an actual date outside the schedule cannot.
+      await edgeApi(edcPath+'/batch','pi',{...baseForm,expectedVisitVersion:rechecked.visit.version,actualVisitDate:'2026-02-01',forms:[],correctionReason:'Synthetic out-of-window source date'});
+      const outside=await edgeApi(edcPath,'pi');
+      const partialRecheck=await edgeApi(edcPath+'/recheck-system-queries','pi',{...recheckRequest,expectedVisitVersion:outside.visit.version});
+      assert.equal(partialRecheck.clearedQueries,1);
+      const afterPartial=await edgeApi(edcPath,'pi');
+      assert.equal(afterPartial.queries.find((q:any)=>q.id===answeredId).status,'Closed');
+      assert.equal(afterPartial.queries.find((q:any)=>q.id===windowId).status,'Answered');
+      assert.equal(afterPartial.queries.find((q:any)=>q.id===legacyWindowId).status,'Answered');
+      assert.equal(afterPartial.queries.find((q:any)=>q.id===reopenedId).status,'Answered');
+      await edgeApi(edcPath+'/batch','pi',{...baseForm,expectedVisitVersion:outside.visit.version,forms:[],correctionReason:'Synthetic corrected date'});
+      const dateRestored=await edgeApi(edcPath,'pi');
+      const explicit=await edgeApi(edcPath+'/recheck-system-queries','created',{...recheckRequest,expectedVisitVersion:dateRestored.visit.version});
+      assert.equal(explicit.clearedQueries,2);assert.equal(explicit.remainingQueries,2);
+      const afterRecheck=await edgeApi(edcPath,'pi');
+      assert.equal(afterRecheck.forms.find((f:any)=>f.form_code==='VITALS').version,revision);
+      assert.equal(afterRecheck.queries.find((q:any)=>q.id===legacyWindowId).status,'Closed');
+      assert.equal(afterRecheck.queries.find((q:any)=>q.id===windowId).status,'Closed');
+      assert.equal(afterRecheck.queries.find((q:any)=>q.id===human.id).status,'Open');
+      assert.equal(afterRecheck.queries.find((q:any)=>q.id===reopenedId).status,'Answered');
+      const messages=await edgeApi('/queries/'+answeredId+'/messages','pi');
+      assert.equal(messages.length,2);assert.ok(messages.some((m:any)=>m.sender_role==='Principal Investigator'));assert.ok(messages.some((m:any)=>m.sender_name==='System Edit Check'));
+      assert.equal((await edgeApi(edcPath+'/recheck-system-queries','pi',{...recheckRequest,expectedVisitVersion:dateRestored.visit.version})).clearedQueries,0);
+      const blockedAttest=await edgeApi('/pi-sign/'+v0.id,'pi',{confirm:true,password:'synthetic-pi-password',expectedVersion:afterRecheck.visit.version},409);
       assert.ok(blockedAttest.incompleteForms.length>0);assert.ok(blockedAttest.openQueries.some((q:any)=>q.id===human.id));
 
       const baselineList=await edgeApi('/followups?visitGroup=baseline','created');

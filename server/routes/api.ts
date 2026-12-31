@@ -786,18 +786,44 @@ apiRouter.get('/visits/:visitId/ecrf', route(async (req: Request, res: Response)
 type EdcEntry={formCode:string;formName?:string;data:Record<string,unknown>;status:string;expectedVersion:number};
 type EdcReply={status:number;body:any};
 const edcResult=(status:number,body:any):EdcReply=>({status,body});
-// Reconcile only untouched automatic vital-range flags after an explicit
-// submitted-data check. Never close CRA queries, reopened or answered threads.
-async function recheckVitalQueries(req:Request,visitId:string,participant:Record<string,unknown>,data:Record<string,unknown>){
+// Site corrections can mechanically clear exact automatic checks only. Monitor
+// query threads, reopened queries, genuine deviations and source review stay separate.
+async function eligibleSystemThread(q:Record<string,unknown>,allowAnswered:boolean){
+ if(q.raised_by!=='System Edit Check'||q.reopen_reason||q.closed_at||q.closed_by)return false;
+ const messages=await getDb().prepare('SELECT sender_role FROM query_messages WHERE query_id=?').all(q.id);
+ if(q.status==='Open')return messages.length===0;
+ return allowAnswered&&q.status==='Answered'&&messages.length>0&&messages.every(m=>['Principal Investigator','Clinical Research Coordinator','Sub-Investigator'].includes(String(m.sender_role)));
+}
+async function closeRecheckedSystemQuery(req:Request,visitId:string,participant:Record<string,unknown>,q:Record<string,unknown>,value:string,kind:'VITAL'|'WINDOW'){
  const db=getDb(),now=new Date().toISOString(),actor=req.authUser!;
- const candidates=await db.prepare("SELECT q.* FROM queries q WHERE q.visit_id=? AND q.form_code='VITALS' AND q.raised_by='System Edit Check' AND q.status='Open' AND NOT EXISTS (SELECT 1 FROM query_messages m WHERE m.query_id=q.id) FOR UPDATE").all(visitId);
+ const message=kind==='VITAL'?'Automatic numeric edit check passed on the explicitly submitted saved value. Source verification remains required.':'Automatic visit-window edit check passed on the recorded actual visit date and scheduled window. Source verification remains required.';
+ await db.prepare("UPDATE queries SET status='Closed',current_value=?,closed_by='System Edit Check',closed_at=? WHERE id=?").run(value,now,q.id);
+ await db.prepare("INSERT INTO query_messages (id,query_id,sender_name,sender_role,message,created_at) VALUES (?,?,?,?,?,?)").run('QM-'+crypto.randomUUID(),q.id,'System Edit Check','System',message,now);
+ await logAudit({userId:actor.id,userName:actor.full_name,userRole:actor.role,siteId:String(participant.site_id),participantId:String(participant.id),visitId,action:'SYSTEM_'+kind+'_QUERY_RECHECK',entityType:'query',entityId:String(q.id),previousValue:JSON.stringify({status:q.status,currentValue:q.current_value}),newValue:JSON.stringify({status:'Closed',currentValue:value}),reason:message});
+}
+async function recheckVitalQueries(req:Request,visitId:string,participant:Record<string,unknown>,data:Record<string,unknown>,allowAnswered=false){
+ const db=getDb();
+ const candidates=await db.prepare("SELECT q.* FROM queries q WHERE q.visit_id=? AND q.form_code='VITALS' AND q.raised_by='System Edit Check' AND q.status IN ('Open','Answered') FOR UPDATE").all(visitId);
  let cleared=0;
  for(const q of candidates){
-  if(!resolvedAutomaticVitalQuery(q,data))continue;
-  const value=String(data[String(q.field_name)]),message='Automatic numeric edit check passed on the explicitly submitted saved value. Source verification remains required.';
-  await db.prepare("UPDATE queries SET status='Closed',current_value=?,closed_by='System Edit Check',closed_at=? WHERE id=?").run(value,now,q.id);
-  await db.prepare("INSERT INTO query_messages (id,query_id,sender_name,sender_role,message,created_at) VALUES (?,?,?,?,?,?)").run('QM-'+crypto.randomUUID(),q.id,'System Edit Check','System',message,now);
-  await logAudit({userId:actor.id,userName:actor.full_name,userRole:actor.role,siteId:String(participant.site_id),participantId:String(participant.id),visitId,action:'SYSTEM_VITAL_QUERY_RECHECK',entityType:'query',entityId:String(q.id),previousValue:JSON.stringify({status:q.status,currentValue:q.current_value}),newValue:JSON.stringify({status:'Closed',currentValue:value}),reason:message});
+  if(!resolvedAutomaticVitalQuery(q,data,allowAnswered)||!await eligibleSystemThread(q,allowAnswered))continue;
+  await closeRecheckedSystemQuery(req,visitId,participant,q,String(data[String(q.field_name)]),'VITAL');
+  cleared++;
+ }
+ return cleared;
+}
+async function recheckWindowQueries(req:Request,visit:Record<string,unknown>,participant:Record<string,unknown>){
+ const date=visit.actual_visit_date,open=visit.window_open_date,close=visit.window_close_date;
+ if(!validDate(date)||!validDate(open)||!validDate(close)||date<open||date>close||date>currentDate())return 0;
+ const visitId=String(visit.id),db=getDb();
+ const candidates=await db.prepare("SELECT * FROM queries WHERE visit_id=? AND field_name='actual_visit_date' AND raised_by='System Edit Check' AND status IN ('Open','Answered') FOR UPDATE").all(visitId);
+ let cleared=0;
+ for(const q of candidates){
+  // Accept the exact legacy rule text too: early deployments attached this
+  // visit-level rule to a form and used a different category label.
+  const matches=q.description==='Actual visit date is outside the scheduled visit window. Review the reason.'||q.category==='Visit window review'&&q.description==='Actual visit date is outside the scheduled visit window. Date saved; CRA review required.';
+  if(!matches||!await eligibleSystemThread(q,true))continue;
+  await closeRecheckedSystemQuery(req,visitId,participant,q,date,'WINDOW');
   cleared++;
  }
  return cleared;
@@ -1009,6 +1035,21 @@ apiRouter.post('/visits/:visitId/ecrf/recheck-vitals', requirePermission('edit')
  if(!participant||!f||f.status!=='Submitted'||Number(f.completion_pct)!==100||Number(f.version)!==req.body?.expectedVersion)return res.status(409).json({error:'Submit complete saved vital signs first, then recheck.'});
  const clearedQueries=await recheckVitalQueries(req,visitId,participant,JSON.parse(String(f.data_json)));
  res.json({ok:true,clearedQueries});
+}));
+apiRouter.post('/visits/:visitId/ecrf/recheck-system-queries',requirePermission('edit'),route(async(req,res)=>{
+ if(process.env.PMP_MODE!=='edge-staging'||!['Principal Investigator','Clinical Research Coordinator','Sub-Investigator'].includes(req.authUser!.role))return res.status(403).json({error:'Assigned site data-entry staff required.'});
+ const db=getDb(),visitId=String(req.params.visitId),visit=await db.prepare('SELECT * FROM visits WHERE id=? FOR UPDATE').get(visitId);
+ if(!visit)return res.status(404).json({error:'Visit not found.'});
+ if(visit.pi_signature_status==='Signed'||visit.freeze_status==='Frozen'||visit.lock_status==='Locked')return res.status(423).json({error:'Signed, frozen or locked visit is read only.'});
+ if(Number(visit.version)!==req.body?.expectedVisitVersion)return res.status(409).json({error:'Visit revision changed. Reload before rechecking.'});
+ const participant=await db.prepare('SELECT id,site_id FROM participants WHERE id=?').get(visit.participant_record_id);
+ if(!participant)return res.status(404).json({error:'Participant not found.'});
+ const f=await db.prepare("SELECT * FROM ecrf_forms WHERE visit_id=? AND form_code='VITALS'").get(visitId);
+ if(Number(f?.version||0)!==req.body?.expectedVitalVersion)return res.status(409).json({error:'Vital-sign revision changed. Reload before rechecking.'});
+ const vitalsCleared=f&&f.status==='Submitted'&&f.freeze_status!=='Frozen'&&Number(f.completion_pct)===100?await recheckVitalQueries(req,visitId,participant,JSON.parse(String(f.data_json)),true):0;
+ const windowCleared=await recheckWindowQueries(req,visit,participant);
+ const outstanding=await db.prepare("SELECT id FROM queries WHERE visit_id=? AND status NOT IN ('Closed','Cancelled')").all(visitId);
+ res.json({ok:true,clearedQueries:vitalsCleared+windowCleared,remainingQueries:outstanding.length});
 }));
 apiRouter.post('/visits/:visitId/ecrf/:formCode', requirePermission('edit'), route(async(req,res)=>saveVisitEdc(req,res,[{...req.body,formCode:String(req.params.formCode)}],false)));
 

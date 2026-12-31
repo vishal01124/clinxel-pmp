@@ -11,10 +11,11 @@ const VITAL_RANGE_CHECKS=[
  {field:'pulse_rate',min:30,max:220,code:'EC-VIT-003',message:'Pulse rate outside clinical range (30–220 bpm).'},
 ] as const;
 
-// Only a pristine system-generated numeric rule can be mechanically cleared.
+// Only an exact system-generated numeric rule can be mechanically cleared.
+// The caller verifies that the query thread has no monitor/reopen history.
 // This checks the submitted value, not whether the measurement is clinically normal.
-export function resolvedAutomaticVitalQuery(query:Record<string,unknown>,data:Record<string,unknown>):boolean {
- if(query.form_code!=='VITALS'||query.raised_by!=='System Edit Check'||query.category!=='Out-of-range value'||query.status!=='Open'||query.reopen_reason)return false;
+export function resolvedAutomaticVitalQuery(query:Record<string,unknown>,data:Record<string,unknown>,allowAnswered=false):boolean {
+ if(query.form_code!=='VITALS'||query.raised_by!=='System Edit Check'||query.category!=='Out-of-range value'||!(query.status==='Open'||allowAnswered&&query.status==='Answered')||query.reopen_reason||query.closed_at||query.closed_by)return false;
  const rule=VITAL_RANGE_CHECKS.find(r=>r.field===query.field_name&&r.message===query.description);
  if(!rule)return false;
  const raw=data[rule.field];

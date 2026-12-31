@@ -193,7 +193,7 @@ export const EdcModal: React.FC<EdcModalProps> = ({ visitId, onClose, onSaved,re
   const attestBlockers=[
     ...(dirty?['Save or submit unsaved entries first.']:[]),
     ...(incompleteCodes.length?['Submit '+incompleteCodes.length+' incomplete form(s).']:[]),
-    ...(openQueries.length?['Resolve '+openQueries.length+' outstanding query(s): site responds, CRA/Data Manager closes.']:[]),
+    ...(openQueries.length?['Resolve '+openQueries.length+' outstanding query(s): recheck corrected automatic checks; CRA/Data Manager closes other answered queries.']:[]),
     ...(!incompleteCodes.length&&visit?.visit_status!=='Completed'?['The visit must be completed.']:[]),
     ...(locked?['Visit is locked, frozen or read only.']:[]),
     ...(conflict?['Reload the latest revision.']:[]),
@@ -216,11 +216,15 @@ export const EdcModal: React.FC<EdcModalProps> = ({ visitId, onClose, onSaved,re
     try{await apiFetch('/api/pi-reopen/'+visitId,{method:'POST',body:JSON.stringify({password:proof,reason:reopenReason,confirm:true,expectedVersion:visit.version})});setReopenReason('');await loadData(activeForm);onSaved();setFeedback({type:'ok',msg:'Attestation withdrawn. Correct and resubmit the forms for re-review.'});}catch(e:any){setAttestFeedback(e.message);}finally{if(passwordInput.current)passwordInput.current.value='';saveGuard.current=false;setSaving(false);}
   };
   const savedVitals=existingFor('VITALS');
-  const canRecheckVitals=!locked&&!dirty&&!conflict&&!saving&&savedVitals?.status==='Submitted'&&Number(savedVitals?.completion_pct)===100&&openQueries.some(q=>q.form_code==='VITALS'&&q.raised_by==='System Edit Check'&&q.category==='Out-of-range value'&&q.status==='Open');
-  const recheckVitals=async()=>{
-    if(!canRecheckVitals||saveGuard.current||!visit)return;
-    saveGuard.current=true;setSaving(true);setFeedback(null);
-    try{const result=await apiFetch<{clearedQueries:number}>('/api/visits/'+visitId+'/ecrf/recheck-vitals',{method:'POST',body:JSON.stringify({expectedVisitVersion:Number(visit.version),expectedVersion:Number(savedVitals?.version)})});await loadData(activeForm);onSaved();setFeedback({type:'ok',msg:result.clearedQueries?result.clearedQueries+' automatic numeric query(s) cleared. Source verification remains required.':'No automatic numeric queries were eligible for closure. Review the remaining queries.'});}
+  const canRecheckSystem=canRespond&&!locked&&!dirty&&!conflict&&!saving&&openQueries.some(q=>q.raised_by==='System Edit Check'&&['Open','Answered'].includes(String(q.status))&&!q.reopen_reason&&((q.form_code==='VITALS'&&q.category==='Out-of-range value'&&savedVitals?.status==='Submitted'&&Number(savedVitals.completion_pct)===100)||q.field_name==='actual_visit_date'));
+  const recheckSystem=async()=>{
+    if(!canRecheckSystem||saveGuard.current||!visit)return;
+    saveGuard.current=true;setSaving(true);setFeedback(null);setAttestFeedback('');
+    try{
+      const result=await apiFetch<{clearedQueries:number;remainingQueries:number}>('/api/visits/'+visitId+'/ecrf/recheck-system-queries',{method:'POST',body:JSON.stringify({expectedVisitVersion:Number(visit.version),expectedVitalVersion:Number(savedVitals?.version||0)})});
+      const loaded=await loadData(activeForm);onSaved();
+      if(loaded)setFeedback({type:result.remainingQueries?'err':'ok',msg:result.clearedQueries+' corrected automatic query(s) closed. '+(result.remainingQueries?result.remainingQueries+' query(s) still need correction or CRA/Data Manager review.':'No outstanding visit queries. Continue PI review and password confirmation.')});
+    }
     catch(e:any){setFeedback({type:'err',msg:e.message});}finally{saveGuard.current=false;setSaving(false);}
   };
   const respondToQuery=async()=>{
@@ -333,13 +337,13 @@ export const EdcModal: React.FC<EdcModalProps> = ({ visitId, onClose, onSaved,re
                 </div>
                 {openQueries.map((q) => (
                     <div key={String(q.id)} className="text-xs text-amber-900">
-                      <div><span className="font-semibold">{String(q.field_name || 'Visit')}</span> · {String(q.status)} · {String(q.description)}</div>
+                      <div><span className="font-semibold">{String(q.field_name || 'Visit')}</span> · {q.status==='Answered'?'Answered — closure pending':String(q.status)} · {String(q.description)}</div>
                       <div className="text-[10px] text-amber-700">Query {String(q.id)}{q.current_value!=null?' · Saved value: '+String(q.current_value):''}</div>
                       {canRespond&&!locked&&['Open','Assigned','Pending Site Response','Reopened'].includes(String(q.status))&&<button type="button" disabled={dirty||saving} className="text-teal-800 underline font-semibold mt-1 disabled:opacity-50" onClick={()=>setQueryReply({id:String(q.id),text:''})}>Respond to query</button>}
                       {queryReply?.id===String(q.id)&&<div className="mt-2 space-y-2"><textarea aria-label="Query response" value={queryReply.text} onChange={e=>setQueryReply({id:String(q.id),text:e.target.value})} className="w-full border rounded p-2 bg-white" placeholder="Document the source review or correction"/><div className="flex gap-2"><button type="button" disabled={dirty||saving||!queryReply.text.trim()} className="rounded bg-teal-700 text-white px-3 py-1 disabled:opacity-50" onClick={respondToQuery}>Send response</button><button type="button" onClick={()=>setQueryReply(null)}>Cancel</button></div></div>}
                     </div>
                   ))}
-                {canRecheckVitals&&<button type="button" className="px-3 py-1.5 border border-teal-600 rounded bg-white text-teal-800 text-xs font-semibold mt-2" onClick={recheckVitals}>Recheck saved vital signs</button>}
+                {canRecheckSystem&&<div className="mt-2 space-y-1"><button type="button" className="px-3 py-2 border border-teal-600 rounded bg-white text-teal-800 text-xs font-semibold" onClick={recheckSystem}>Recheck corrected system queries</button><p className="text-xs text-amber-800">Checks saved vital signs and visit date. Manual queries and source verification still require CRA/Data Manager review.</p></div>}
                 {dirty&&<p className="text-xs text-amber-800">Submit or save your edits before responding to queries.</p>}
               </div>
             )}
