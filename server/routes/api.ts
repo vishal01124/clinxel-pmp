@@ -783,50 +783,39 @@ apiRouter.get('/visits/:visitId/ecrf', route(async (req: Request, res: Response)
   res.json({ previousForms, repeatGroups:REPEAT_GROUPS, visit: req.authUser!.can_access_pii ? visit : {...visit,initials:'[RESTRICTED]'}, forms, queries, baselineHistory, requiredForms:requiredForms(String(visit.visit_number),String(visit.visit_mode||'In-clinic')), definitions: process.env.PMP_MODE==='edge-staging'?await dynamicDefinitions(String(visit.visit_number)):{}, canSign:process.env.PMP_MODE==='edge-staging'&&req.authUser!.role==='Principal Investigator',canVerify:process.env.PMP_MODE==='edge-staging'&&req.authUser!.role==='Clinical Research Associate',canQuery:process.env.PMP_MODE==='edge-staging'&&req.authUser!.permissions.includes('raise_query') });
 }));
 
-apiRouter.post('/visits/:visitId/ecrf/:formCode', requirePermission('edit'), route(async (req: Request, res: Response) => {
-  const db = getDb();
-  const visitId = String(req.params.visitId);
-  const formCode = String(req.params.formCode);
-  const { formName, status, visitMode, actualVisitDate, correctionReason,expectedVersion,expectedVisitVersion } = req.body;
-  const hosted=process.env.PMP_MODE==='edge-staging';
-  let data=req.body.data;
-  if(!data||typeof data!=='object'||Array.isArray(data))return res.status(400).json({error:'Invalid form data.'});
+type EdcEntry={formCode:string;formName?:string;data:Record<string,unknown>;status:string;expectedVersion:number};
+type EdcReply={status:number;body:any};
+const edcResult=(status:number,body:any):EdcReply=>({status,body});
+async function writeEdcForm(req:Request,visitId:string,entry:EdcEntry,visit:Record<string,unknown>,participant:Record<string,unknown>,visitMode:string,correctionReason:string|undefined,definitions:Awaited<ReturnType<typeof dynamicDefinitions>>,hosted:boolean):Promise<EdcReply>{
+  const db=getDb(),formCode=entry.formCode,{formName,status,expectedVersion}=entry;
+  let data=entry.data;
+  if(!data||typeof data!=='object'||Array.isArray(data))return edcResult(400,{error:'Invalid form data.'});
 
-  const visit = (await db.prepare('SELECT * FROM visits WHERE id = ?'+(hosted?' FOR UPDATE':'')).get(visitId)) as Record<string, unknown> | undefined;
-  if (!visit) return res.status(404).json({ error: 'Visit not found' });
-  if (visit.lock_status === 'Locked' || visit.freeze_status === 'Frozen') {
-    return res.status(423).json({ error: `Visit is ${visit.lock_status}/${visit.freeze_status} and cannot be edited.` });
-  }
-
-  const participant = (await db.prepare('SELECT * FROM participants WHERE id = ?').get(String(visit.participant_record_id))) as Record<string, unknown>;
   const existing = await db.prepare('SELECT * FROM ecrf_forms WHERE visit_id = ? AND form_code = ?').get(visitId, formCode);
   let calculatedCompletion:number|undefined;
   if(hosted){
-    if(!participant?.participant_id)return res.status(409).json({error:'Enrollment is required before EDC entry.'});
-    if(!['Draft','Submitted'].includes(status)||!['In-clinic','Telephone','Remote'].includes(visitMode)||!validDate(actualVisitDate)||actualVisitDate>currentDate())return res.status(400).json({error:'Select a valid actual visit date, mode and save status.'});
-    const definition=(await dynamicDefinitions(String(visit.visit_number)))[formCode];
-    if(!definition&&(!FORM_FIELDS[formCode]||(!existing&&!requiredForms(String(visit.visit_number),visitMode).includes(formCode))))return res.status(400).json({error:'Form is not applicable to this visit. Open the protocol form for this visit.'});
-    if(visit.visit_number==='V0'&&visitMode!=='In-clinic')return res.status(400).json({error:'Protocol Table III: baseline V0 must be in-clinic.'});
-    if(status==='Submitted'&&visitMode==='In-clinic'&&formCode==='VITALS'&&data.ecg_result==='Not Performed')return res.status(400).json({error:'In-clinic ECG is required by Table III. If missing, record a draft and investigate the missing source.'});
-    if(visit.pi_signature_status==='Signed')return res.status(423).json({error:'PI-signed visit is read only.'});
-    if(!Number.isInteger(expectedVersion)||expectedVersion!==Number(existing?.version||0)||expectedVisitVersion!==Number(visit.version))
-      return res.status(409).json({error:'Newer form or visit revision exists. Compare your entry to the latest saved version before retrying.',latest:existing?{version:existing.version,data:JSON.parse(String(existing.data_json))}:null,visitVersion:visit.version});
-    if(existing?.status==='Signed'||existing?.freeze_status==='Frozen')return res.status(423).json({error:'Signed or frozen form is read only.'});
+    if(!['Draft','Submitted'].includes(status))return edcResult(400,{error:'Invalid form save status.'});
+    const definition=Object.hasOwn(definitions,formCode)?definitions[formCode]:undefined;
+    if(!definition&&(!Object.hasOwn(FORM_FIELDS,formCode)||(!existing&&!requiredForms(String(visit.visit_number),visitMode).includes(formCode))))return edcResult(400,{error:'Form is not applicable to this visit. Open the protocol form for this visit.'});
+    if(status==='Submitted'&&visitMode==='In-clinic'&&formCode==='VITALS'&&data.ecg_result==='Not Performed')return edcResult(400,{error:'In-clinic ECG is required by Table III. If missing, record a draft and investigate the missing source.'});
+    if(!Number.isInteger(expectedVersion)||expectedVersion!==Number(existing?.version||0))
+      return edcResult(409,{error:'Newer form or visit revision exists. Compare your entry to the latest saved version before retrying.',latest:existing?{version:existing.version,data:JSON.parse(String(existing.data_json))}:null,visitVersion:visit.version});
+    if(existing?.status==='Signed'||existing?.freeze_status==='Frozen')return edcResult(423,{error:'Signed or frozen form is read only.'});
     const custom=definition?normalizeProtocolForm(formCode,definition,data):null;
-    if(custom?.invalid.length)return res.status(400).json({error:'Invalid fields: '+custom.invalid.join(', ')});
+    if(custom?.invalid.length)return edcResult(400,{error:'Invalid fields: '+custom.invalid.join(', ')});
     const normalized=custom?{...custom,badNumber:undefined}:normalizeStagingForm(formCode,data,visitMode);
     data=normalized.data;calculatedCompletion=normalized.completion;
     if(existing){
       const prior=JSON.parse(String(existing.data_json));
       for(const group of Object.keys(REPEAT_GROUPS[formCode]||{})){
-        if(Array.isArray(prior[group])&&(!Array.isArray(data[group])||data[group].length<prior[group].length))return res.status(409).json({error:'Saved repeat rows cannot be deleted. Correct the source record with a documented reason.'});
+        if(Array.isArray(prior[group])&&(!Array.isArray(data[group])||data[group].length<prior[group].length))return edcResult(409,{error:'Saved repeat rows cannot be deleted. Correct the source record with a documented reason.'});
       }
     }
-    if(normalized.badNumber)return res.status(400).json({error:'Invalid numeric field: '+normalized.badNumber});
-    if(status==='Submitted'&&formCode==='PMP_SAFETY_REVIEW_V2'&&data.device_related==='Yes'&&visitMode!=='In-clinic')return res.status(400).json({error:'Protocol Table III: device-related adverse events require an in-clinic assessment. Record the actual in-clinic visit, not a telephone substitute.'});
-    if(status==='Submitted'&&normalized.missing.length)return res.status(400).json({error:'Required fields missing: '+normalized.missing.join(', ')});
-    if(existing?.status==='Submitted'&&status==='Draft')return res.status(409).json({error:'Submitted form corrections must be submitted explicitly with a reason.'});
-    if(existing?.status==='Submitted'&&JSON.stringify(JSON.parse(String(existing.data_json)))!==JSON.stringify(data)&&!String(correctionReason||'').trim())return res.status(400).json({error:'Correction reason required when changing submitted data.'});
+    if(normalized.badNumber)return edcResult(400,{error:'Invalid numeric field: '+normalized.badNumber});
+    if(status==='Submitted'&&formCode==='PMP_SAFETY_REVIEW_V2'&&data.device_related==='Yes'&&visitMode!=='In-clinic')return edcResult(400,{error:'Protocol Table III: device-related adverse events require an in-clinic assessment. Record the actual in-clinic visit, not a telephone substitute.'});
+    if(status==='Submitted'&&normalized.missing.length)return edcResult(400,{error:'Required fields missing: '+normalized.missing.join(', ')});
+    if(existing?.status==='Submitted'&&status==='Draft')return edcResult(409,{error:'Submitted form corrections must be submitted explicitly with a reason.'});
+    if(existing?.status==='Submitted'&&JSON.stringify(JSON.parse(String(existing.data_json)))!==JSON.stringify(data)&&!String(correctionReason||'').trim())return edcResult(400,{error:'Correction reason required when changing submitted data.'});
   }
   const findings = validateEcrfForm(formCode, data, {
     visitMode: visitMode || String(visit.visit_mode || 'Telephone'),
@@ -834,10 +823,9 @@ apiRouter.post('/visits/:visitId/ecrf/:formCode', requirePermission('edit'), rou
     implantationDate: participant.implantation_date ? String(participant.implantation_date) : null,
   });
 
-  if(hosted&&actualVisitDate&&(actualVisitDate<String(visit.window_open_date)||actualVisitDate>String(visit.window_close_date)))findings.push({code:'EC-WINDOW-001',severity:'query',field:'actual_visit_date',message:'Actual visit date is outside the scheduled visit window. Review the reason.',category:'Visit window review'});
   const blocking = findings.filter((f) => f.severity === 'error');
   if (blocking.length > 0) {
-    return res.status(400).json({ error: blocking[0].message, findings });
+    return edcResult(400,{ error: blocking[0].message, findings });
   }
 
   const keys = Object.keys(data);
@@ -849,7 +837,7 @@ apiRouter.post('/visits/:visitId/ecrf/:formCode', requirePermission('edit'), rou
 
   if (existing) {
     if (existing.status === 'Signed' && !correctionReason) {
-      return res.status(400).json({ error: 'Correction reason is required when modifying a PI-signed eCRF.' });
+      return edcResult(400,{ error: 'Correction reason is required when modifying a PI-signed eCRF.' });
     }
     const newVersion = Number(existing.version) + 1;
     (await db.prepare(`
@@ -888,7 +876,7 @@ apiRouter.post('/visits/:visitId/ecrf/:formCode', requirePermission('edit'), rou
         id, participant_record_id, visit_id, form_code, form_name, data_json,
         completion_pct, status, updated_by, updated_at
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(crfId, String(participant.id), visitId, formCode, (hosted?(await dynamicDefinitions(String(visit.visit_number)))[formCode]?.title:undefined)||formName||formCode, JSON.stringify(data), completionPct, status || 'Submitted', req.authUser!.full_name, now));
+    `).run(crfId, String(participant.id), visitId, formCode, (hosted?definitions[formCode]?.title:undefined)||formName||formCode, JSON.stringify(data), completionPct, status || 'Submitted', req.authUser!.full_name, now));
 
     (await logAudit({
       userId: req.authUser!.id,
@@ -904,20 +892,6 @@ apiRouter.post('/visits/:visitId/ecrf/:formCode', requirePermission('edit'), rou
       newValue: JSON.stringify(data),
     }));
   }
-
-  // Live-sync visit status & completion
-  let nextVisitStatus = status === 'Submitted' && completionPct === 100 ? 'Completed' : 'In Progress';
-  let visitCompletion=completionPct;
-  if(hosted){
-    const required=requiredForms(String(visit.visit_number),visitMode),saved=await db.prepare('SELECT form_code,status,completion_pct FROM ecrf_forms WHERE visit_id=?').all(visitId);
-    visitCompletion=Math.round(required.reduce((acc,code)=>acc+Number(saved.find(f=>f.form_code===code)?.completion_pct||0),0)/required.length);
-    nextVisitStatus=required.every(code=>saved.some(f=>f.form_code===code&&['Submitted','Signed'].includes(String(f.status))&&Number(f.completion_pct)===100))?'Completed':'In Progress';
-  }
-  (await db.prepare(`
-    UPDATE visits SET visit_status = ?, actual_visit_date = COALESCE(?, actual_visit_date),
-    visit_mode = COALESCE(?, visit_mode), edc_completion_pct = ?, sdv_status=CASE WHEN sdv_status='Verified' THEN 'Re-verification required' ELSE sdv_status END, version=version+1, updated_at = ?
-    WHERE id = ?
-  `).run(nextVisitStatus, actualVisitDate || now.split('T')[0], visitMode || null, visitCompletion, now, visitId));
 
   // Auto-generate queries for query-severity findings (avoiding duplicates)
   for (const f of findings.filter((x) => x.severity === 'query')) {
@@ -938,8 +912,75 @@ apiRouter.post('/visits/:visitId/ecrf/:formCode', requirePermission('edit'), rou
     const open=await db.prepare("SELECT id,field_name FROM queries WHERE visit_id=? AND form_code=? AND status NOT IN ('Closed','Cancelled')").all(visitId,formCode);
     for(const q of open)if(Object.hasOwn(flatData,String(q.field_name)))await db.prepare('UPDATE queries SET current_value=? WHERE id=?').run(String(flatData[String(q.field_name)]),q.id);
   }
-  res.json({ ok: true, completionPct, visitCompletion, findings });
-}));
+  return edcResult(200,{ok:true,formCode,completionPct,findings});
+}
+
+// One request and one transaction for all entered tabs; any validation failure rolls
+// back all forms and metadata. The original per-form endpoint uses the same workflow.
+async function saveVisitEdc(req:Request,res:Response,entries:EdcEntry[],batch:boolean){
+  const db=getDb(),visitId=String(req.params.visitId),hosted=process.env.PMP_MODE==='edge-staging';
+  if(batch&&!hosted)return res.status(403).json({error:'Batch entry is available in hosted staging.'});
+  if(!Array.isArray(entries)||entries.length>40||entries.some(e=>!e||typeof e.formCode!=='string'||!e.formCode.trim()||e.formCode.length>100)||new Set(entries.map(e=>e.formCode)).size!==entries.length)return res.status(400).json({error:'Invalid or duplicate form selection.'});
+  const {visitMode,actualVisitDate,correctionReason,expectedVisitVersion}=req.body;
+  const visit=await db.prepare('SELECT * FROM visits WHERE id=?'+(hosted?' FOR UPDATE':'')).get(visitId);
+  if(!visit)return res.status(404).json({error:'Visit not found'});
+  if(visit.lock_status==='Locked'||visit.freeze_status==='Frozen'||hosted&&visit.pi_signature_status==='Signed')return res.status(423).json({error:'Signed, locked or frozen visit is read only.'});
+  const participant=await db.prepare('SELECT * FROM participants WHERE id=?').get(String(visit.participant_record_id));
+  if(!participant)return res.status(404).json({error:'Participant not found.'});
+  const mode=visitMode||String(visit.visit_mode||'Telephone'),date=actualVisitDate||(hosted?'':new Date().toISOString().slice(0,10));
+  const reason=typeof correctionReason==='string'?correctionReason.trim():'';
+  const dateChanged=String(visit.actual_visit_date||'')!==date,modeChanged=Boolean(visit.visit_mode)&&String(visit.visit_mode)!==mode;
+  if(hosted){
+    if(!participant.participant_id)return res.status(409).json({error:'Enrollment is required before EDC entry.'});
+    if(!validDate(date))return res.status(400).json({error:'Enter the actual visit date using the date picker.'});
+    if(date>currentDate())return res.status(400).json({error:'Actual visit date cannot be in the future.'});
+    if(!['In-clinic','Telephone','Remote'].includes(mode))return res.status(400).json({error:'Select a valid visit mode.'});
+    if(visit.visit_number==='V0'&&mode!=='In-clinic')return res.status(400).json({error:'Protocol Table III: baseline V0 must be in-clinic.'});
+    if(expectedVisitVersion!==Number(visit.version))return res.status(409).json({error:'Newer visit revision exists. Reload the visit before retrying.',visitVersion:visit.version});
+    if(reason.length>500)return res.status(400).json({error:'Correction reason must be at most 500 characters.'});
+    if((dateChanged||modeChanged)&&await db.prepare("SELECT id FROM ecrf_forms WHERE visit_id=? AND status IN ('Submitted','Signed') LIMIT 1").get(visitId)&&!reason)
+      return res.status(400).json({error:'Correction reason is required to change visit date or mode after a form was submitted.'});
+    if(modeChanged&&await db.prepare("SELECT id FROM ecrf_forms WHERE visit_id=? AND form_code='FOLLOWUP_CLINICAL' AND status='Submitted'").get(visitId)&&!entries.some(e=>e.formCode==='FOLLOWUP_CLINICAL'&&e.status==='Submitted'))
+      return res.status(400).json({error:'Changing visit mode requires resubmitting the follow-up clinical form.'});
+    if(!entries.length&&!dateChanged&&!modeChanged)return res.json({ok:true,formsSaved:0,visitCompletion:Number(visit.edc_completion_pct),findings:[]});
+  }
+  const definitions=hosted?await dynamicDefinitions(String(visit.visit_number)):{};
+  const results:any[]=[];
+  for(const entry of entries){
+    const r=await writeEdcForm(req,visitId,entry,visit,participant,mode,reason||undefined,definitions,hosted);
+    if(r.status>=400)return res.status(r.status).json({...r.body,formCode:entry.formCode});
+    results.push(r.body);
+  }
+  if(hosted&&mode!=='In-clinic'&&modeChanged){
+    const safety=await db.prepare("SELECT data_json FROM ecrf_forms WHERE visit_id=? AND form_code='PMP_SAFETY_REVIEW_V2' AND status='Submitted'").get(visitId);
+    if(safety&&JSON.parse(String(safety.data_json)).device_related==='Yes')return res.status(400).json({error:'A saved device-related adverse event requires in-clinic assessment.'});
+  }
+  const findings=results.flatMap(r=>r.findings),now=new Date().toISOString();
+  let visitCompletion=results.at(-1)?.completionPct??Number(visit.edc_completion_pct);
+  let nextVisitStatus=entries.at(-1)?.status==='Submitted'&&visitCompletion===100?'Completed':'In Progress';
+  if(hosted){
+    const required=requiredForms(String(visit.visit_number),mode),saved=await db.prepare('SELECT form_code,status,completion_pct FROM ecrf_forms WHERE visit_id=?').all(visitId);
+    visitCompletion=Math.round(required.reduce((acc,code)=>acc+Number(saved.find(f=>f.form_code===code)?.completion_pct||0),0)/required.length);
+    nextVisitStatus=required.every(code=>saved.some(f=>f.form_code===code&&['Submitted','Signed'].includes(String(f.status))&&Number(f.completion_pct)===100))?'Completed':'In Progress';
+  }
+  await db.prepare("UPDATE visits SET visit_status=?,actual_visit_date=?,visit_mode=?,edc_completion_pct=?,sdv_status=CASE WHEN sdv_status='Verified' THEN 'Re-verification required' ELSE sdv_status END,version=version+1,updated_at=? WHERE id=?").run(nextVisitStatus,date,mode,visitCompletion,now,visitId);
+  if(hosted&&(dateChanged||modeChanged)){
+    const actor=req.authUser!;
+    await logAudit({userId:actor.id,userName:actor.full_name,userRole:actor.role,siteId:String(participant.site_id),participantId:String(participant.id),visitId,entityType:'visit',entityId:visitId,action:'RECORD_VISIT_METADATA',previousValue:JSON.stringify({actualVisitDate:visit.actual_visit_date,visitMode:visit.visit_mode}),newValue:JSON.stringify({actualVisitDate:date,visitMode:mode}),reason:reason||'Initial visit data entry',recordVersion:Number(visit.version)+1});
+    // Date belongs to the visit, not to each individual form. A real out-of-window
+    // date is recorded (never rewritten), and flagged once for CRA review.
+    await db.prepare("UPDATE queries SET current_value=? WHERE visit_id=? AND field_name='actual_visit_date' AND category='Visit window review' AND status NOT IN ('Closed','Cancelled')").run(date,visitId);
+  }
+  if(hosted&&(date<String(visit.window_open_date).slice(0,10)||date>String(visit.window_close_date).slice(0,10))){
+    const finding={code:'EC-WINDOW-001',severity:'query',field:'actual_visit_date',message:'Actual visit date is outside the scheduled visit window. Date saved; CRA review required.',category:'Visit window review'};
+    findings.push(finding);
+    const existing=await db.prepare("SELECT id FROM queries WHERE visit_id=? AND field_name='actual_visit_date' AND category='Visit window review' AND status NOT IN ('Closed','Cancelled') LIMIT 1").get(visitId);
+    if(!existing)await db.prepare("INSERT INTO queries (id,site_id,participant_record_id,visit_id,form_code,field_name,original_value,current_value,description,category,priority,status,raised_by,raised_at,assigned_to) VALUES (?,?,?,?,NULL,'actual_visit_date',?,?,?,?,'Medium','Open','System Edit Check',?,'Site CRC')").run('QRY-'+crypto.randomUUID(),participant.site_id,participant.id,visitId,date,date,finding.message,finding.category,now);
+  }
+  res.json({ok:true,formsSaved:results.length,completionPct:results.at(-1)?.completionPct??visitCompletion,visitCompletion,findings,forms:results});
+}
+apiRouter.post('/visits/:visitId/ecrf/batch', requirePermission('edit'), route(async(req,res)=>saveVisitEdc(req,res,req.body?.forms,true)));
+apiRouter.post('/visits/:visitId/ecrf/:formCode', requirePermission('edit'), route(async(req,res)=>saveVisitEdc(req,res,[{...req.body,formCode:String(req.params.formCode)}],false)));
 
 // ==========================================
 // QUERY MANAGEMENT

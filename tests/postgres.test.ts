@@ -155,7 +155,7 @@ test('isolated PostgreSQL schema, API reads, linked write workflows and rollback
       scoped=true;
       edgeServer = createEdgeApp().listen(0,'127.0.0.1'); await once(edgeServer,'listening');
       const edgeBase = 'http://127.0.0.1:' + (edgeServer.address() as {port:number}).port + '/clinxel-api';
-      const health=await fetch(edgeBase+'/health');assert.equal(health.status,200);const healthBody=await health.json();assert.equal(healthBody.performanceVersion,1);assert.equal(healthBody.clinicalWorkflowVersion,7);assert.equal(healthBody.portalWorkflowVersion,2);assert.equal(healthBody.enterpriseVersion,2);assert.equal(healthBody.platformVersion,1);assert.equal(healthBody.platformWorklistVersion,1);
+      const health=await fetch(edgeBase+'/health');assert.equal(health.status,200);const healthBody=await health.json();assert.equal(healthBody.performanceVersion,1);assert.equal(healthBody.clinicalWorkflowVersion,8);assert.equal(healthBody.portalWorkflowVersion,2);assert.equal(healthBody.enterpriseVersion,2);assert.equal(healthBody.platformVersion,1);assert.equal(healthBody.platformWorklistVersion,1);
       assert.equal((await fetch(edgeBase+'/api/users',{headers:{'x-user-id':'USR-01'}})).status,401);
       assert.equal((await fetch(edgeBase+'/api/users',{headers:{Authorization:'Bearer other-token'}})).status,401);
       assert.equal((await fetch(edgeBase+'/api/users',{headers:{Authorization:'Bearer staging-token',Origin:'https://example.org'}})).status,403);
@@ -473,19 +473,39 @@ test('isolated PostgreSQL schema, API reads, linked write workflows and rollback
       await edgeApi(subjectPath+'/enroll','created',{enrolment_date:'2026-01-01'},409);
       const v0=profile.visits.find((v:any)=>v.visit_number==='V0'),v1=profile.visits.find((v:any)=>v.visit_number==='V1');
       const baseForm={status:'Submitted',visitMode:'In-clinic',actualVisitDate:'2026-01-01',expectedVersion:0,expectedVisitVersion:v0.version};
-      await edgeApi('/visits/'+v0.id+'/ecrf/DEMOGRAPHICS','created',{...baseForm,data:{height_cm:170,weight_kg:68,smoking_status:'Never',alcohol:'Never',physical_activity:'Active',bmi:999}});
-      const saved=await edgeApi('/visits/'+v0.id+'/ecrf','created');
+      const edcPath='/visits/'+v0.id+'/ecrf',initialEdc=await edgeApi(edcPath,'created');
+      // Date-only entry must save a valid out-of-window date without creating an empty form.
+      await edgeApi(edcPath+'/batch','created',{...baseForm,actualVisitDate:'2026-02-01',forms:[]});
+      const dateOnly=await edgeApi(edcPath,'created');
+      assert.equal(dateOnly.visit.actual_visit_date,'2026-02-01');assert.equal(dateOnly.forms.length,0);
+      assert.equal(dateOnly.queries.filter((q:any)=>q.field_name==='actual_visit_date').length,1);
+      const histCode='PMP_RISK_HISTORY_V2',histDef=initialEdc.definitions[histCode];
+      assert.ok(histDef.fields.some((f:any)=>f.key==='diabetes_therapy'));
+      assert.ok(histDef.fields.some((f:any)=>f.key==='other_illness'&&f.required===false));
+      const historyData=Object.fromEntries(histDef.fields.filter((f:any)=>f.required!==false).map((f:any)=>[f.key,f.type==='select'?(f.key==='diabetes_therapy'?'Not applicable':'No'):f.type==='number'?1:'Synthetic category']));
+      const demographics={formCode:'DEMOGRAPHICS',status:'Submitted',expectedVersion:0,data:{height_cm:170,weight_kg:68,smoking_status:'Never',alcohol:'No',physical_activity:'Active',bmi:999}};
+      const history={formCode:histCode,status:'Submitted',expectedVersion:0,data:historyData};
+      const batch={...baseForm,expectedVisitVersion:dateOnly.visit.version,forms:[demographics,history]};
+      await edgeApi(edcPath+'/batch','created',{...batch,forms:[demographics,{...history,data:{diabetes:'bogus'}}]},400);
+      const unchanged=await edgeApi(edcPath,'created');assert.equal(unchanged.forms.length,0);assert.equal(unchanged.visit.version,dateOnly.visit.version);assert.equal(unchanged.visit.actual_visit_date,'2026-02-01');
+      await edgeApi(edcPath+'/batch','crc',batch,404);
+      await edgeApi(edcPath+'/batch','cra',batch,403);
+      const batchResult=await edgeApi(edcPath+'/batch','pi',batch);assert.equal(batchResult.formsSaved,2);
+      const saved=await edgeApi(edcPath,'created');
+      assert.equal(saved.visit.actual_visit_date,'2026-01-01');assert.equal(saved.visit.version,Number(dateOnly.visit.version)+1);
+      assert.equal(saved.forms.length,2);assert.equal(saved.queries.filter((q:any)=>q.field_name==='actual_visit_date').length,1);
+      assert.equal(saved.queries.find((q:any)=>q.field_name==='actual_visit_date').current_value,'2026-01-01');
+      await edgeApi(edcPath+'/batch','created',{...batch,expectedVisitVersion:saved.visit.version,actualVisitDate:'2026-02-01',forms:[]},400);
+      await edgeApi(edcPath+'/batch','created',{...batch,expectedVisitVersion:saved.visit.version,actualVisitDate:'2026-02-01',correctionReason:'Synthetic actual date correction',forms:[]});
+      const correctedDate=await edgeApi(edcPath,'created');assert.equal(correctedDate.visit.actual_visit_date,'2026-02-01');
+      assert.equal(correctedDate.queries.filter((q:any)=>q.field_name==='actual_visit_date').length,1);
+      assert.equal(correctedDate.forms.find((f:any)=>f.form_code==='DEMOGRAPHICS').version,saved.forms.find((f:any)=>f.form_code==='DEMOGRAPHICS').version);
+      await edgeApi(edcPath+'/batch','created',{...batch,expectedVisitVersion:correctedDate.visit.version,correctionReason:'Synthetic source date restored',forms:[]});
+
       const baselineList=await edgeApi('/followups?visitGroup=baseline','created');
       assert.ok(baselineList.some((v:any)=>v.id===v0.id));
       assert.ok(baselineList.every((v:any)=>v.visit_number==='V0'));
       assert.ok((await edgeApi('/followups?visitGroup=followup','created')).every((v:any)=>v.visit_number!=='V0'));
-      const histCode='PMP_RISK_HISTORY_V2',histDef=saved.definitions[histCode];
-      assert.ok(histDef.fields.some((f:any)=>f.key==='diabetes_therapy'));
-      assert.ok(histDef.fields.some((f:any)=>f.key==='other_illness'));
-      const historyData=Object.fromEntries(histDef.fields.map((f:any)=>[f.key,f.type==='select'?(f.key==='diabetes_therapy'?'Not applicable':'No'):f.type==='number'?1:'synthetic source record']));
-      await edgeApi('/visits/'+v0.id+'/ecrf/'+histCode,'pi',{...baseForm,expectedVisitVersion:saved.visit.version,data:{diabetes:'bogus'}},400);
-      await edgeApi('/visits/'+v0.id+'/ecrf/'+histCode,'pi',{...baseForm,expectedVisitVersion:saved.visit.version,data:{diabetes:'No'},status:'Submitted'},400);
-      await edgeApi('/visits/'+v0.id+'/ecrf/'+histCode,'pi',{...baseForm,expectedVisitVersion:saved.visit.version,data:historyData});
       const histSaved=await edgeApi('/visits/'+v0.id+'/ecrf','created');
       assert.equal(JSON.parse(histSaved.forms.find((f:any)=>f.form_code===histCode).data_json).diabetes,'No');
       assert.equal((await edgeApi('/visits/'+v1.id+'/ecrf','created')).baselineHistory.form_code,histCode);
@@ -493,7 +513,7 @@ test('isolated PostgreSQL schema, API reads, linked write workflows and rollback
       await edgeApi('/visits/'+v0.id+'/ecrf/'+histCode,'crc',{...baseForm,data:historyData},404);
       await edgeApi('/visits/'+v0.id+'/ecrf/'+histCode,'cra',{...baseForm,data:historyData},403);
       const site1V0=optimizedProfile.visits.find((v:any)=>v.visit_number==='V0');
-      await edgeApi('/visits/'+site1V0.id+'/ecrf/'+histCode,'crc',{...baseForm,expectedVisitVersion:site1V0.version,data:historyData});
+      await edgeApi('/visits/'+site1V0.id+'/ecrf/'+histCode,'crc',{...baseForm,expectedVisitVersion:site1V0.version,actualVisitDate:site1V0.actual_visit_date||baseForm.actualVisitDate,data:historyData});
       const craHistory=await edgeApi('/visits/'+site1V0.id+'/ecrf','cra');
       assert.equal(JSON.parse(craHistory.forms.find((f:any)=>f.form_code===histCode).data_json).diabetes,'No');
       const historyForm=craHistory.forms.find((f:any)=>f.form_code===histCode);
@@ -507,7 +527,7 @@ test('isolated PostgreSQL schema, API reads, linked write workflows and rollback
       const lesionFields=craHistory.definitions[lesionCode].fields;
       const lesion=Object.fromEntries(lesionFields.map((f:any)=>[f.key,f.type==='select'?f.options[0]:f.type==='number'?1:'Synthetic source']));
       const freshVisit=await edgeApi('/visits/'+site1V0.id+'/ecrf','crc');
-      await edgeApi('/visits/'+site1V0.id+'/ecrf/'+lesionCode,'crc',{...baseForm,expectedVisitVersion:freshVisit.visit.version,data:{...lesion,additional_lesions:[{...lesion,artery:'Synthetic additional artery'}]}});
+      await edgeApi('/visits/'+site1V0.id+'/ecrf/'+lesionCode,'crc',{...baseForm,expectedVisitVersion:freshVisit.visit.version,actualVisitDate:freshVisit.visit.actual_visit_date||baseForm.actualVisitDate,data:{...lesion,additional_lesions:[{...lesion,artery:'Synthetic additional artery'}]}});
       const lesionRead=await edgeApi('/visits/'+site1V0.id+'/ecrf','cra');
       const lesionForm=lesionRead.forms.find((f:any)=>f.form_code===lesionCode);
       assert.equal(JSON.parse(lesionForm.data_json).additional_lesions[0].artery,'Synthetic additional artery');
@@ -524,7 +544,7 @@ test('isolated PostgreSQL schema, API reads, linked write workflows and rollback
       await edgeApi('/queries/'+fieldQuery.id+'/respond','crc',{message:'Checked source'});
       await edgeApi('/queries/'+fieldQuery.id+'/close','cra',{});
 
-      assert.equal(JSON.parse(saved.forms[0].data_json).bmi,23.5);assert.equal(saved.visit.visit_status,'In Progress');
+      assert.equal(JSON.parse(saved.forms.find((f:any)=>f.form_code==='DEMOGRAPHICS').data_json).bmi,23.5);assert.equal(saved.visit.visit_status,'In Progress');
       await edgeApi('/visits/'+v0.id+'/ecrf/DEMOGRAPHICS','created',{...baseForm,data:{height_cm:170}},409);
       const follow={status:'Submitted',visitMode:'Telephone',actualVisitDate:'2026-02-01',expectedVersion:0,expectedVisitVersion:v1.version,data:{patient_alive:'Yes',general_wellbeing:'Stable / Asymptomatic',assessment_result:'Abnormal',hospitalization_since_last:'No',medication_changes:'Continued DAPT',new_ae_or_mace:'No'}};
       await edgeApi('/visits/'+v1.id+'/ecrf/FOLLOWUP_CLINICAL','created',follow,400);
