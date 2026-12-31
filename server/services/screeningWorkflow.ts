@@ -37,6 +37,35 @@ export function checklistMet(responses:unknown){
   return checklistComplete(responses)&&ELIGIBILITY_CRITERIA.every(c=>responses[c.key]===c.expected);
 }
 
+// Missing electronic entries are not clinical failures or affirmative answers.
+export function normalizeChecklist(responses:unknown):Record<string,string>|null{
+  if(!responses||typeof responses!=='object'||Array.isArray(responses))return null;
+  const record=responses as Record<string,unknown>;
+  if(Object.entries(record).some(([key,value])=>!ELIGIBILITY_CRITERIA.some(c=>c.key===key)||!['Yes','No','Unknown'].includes(String(value))||typeof value!=='string'))return null;
+  return Object.fromEntries(ELIGIBILITY_CRITERIA.map(c=>[c.key,record[c.key]??'Unknown'])) as Record<string,string>;
+}
+export function unknownCriteria(responses:Record<string,string>){
+  return ELIGIBILITY_CRITERIA.filter(c=>responses[c.key]==='Unknown').map(c=>c.key);
+}
+export function failedCriteria(responses:Record<string,string>){
+  return ELIGIBILITY_CRITERIA.filter(c=>responses[c.key]!=='Unknown'&&responses[c.key]!==c.expected).map(c=>c.key);
+}
+// A source-confirmed approval is a prospective clinical decision, not an eCRF completion claim.
+export function validEligibilityApproval(e:Record<string,unknown>|undefined):boolean{
+  if(!e||e.final_status!=='Eligible'||!e.confirmed_by||!e.confirmed_at)return false;
+  try{
+    const data=JSON.parse(String(e.criteria_json)),responses=data.responses;
+    if(!checklistComplete(responses))return false;
+    if(checklistMet(responses))return true;
+    const review=data.sourceConfirmation;
+    const missing=unknownCriteria(responses);
+    return missing.length>0&&failedCriteria(responses).length===0&&data.documentationMode==='Prospective'&&
+      review?.allCriteriaMet===true&&typeof review.sourceReference==='string'&&!!review.sourceReference.trim()&&
+      review.confirmedBy===e.confirmed_by&&review.confirmedAt===e.confirmed_at&&
+      JSON.stringify(review.missingItems)===JSON.stringify(missing);
+  }catch{return false;}
+}
+
 // A missing checklist on a legacy enrollment can be documented, but never backdated
 // or treated as the prospective eligibility decision that authorized enrollment.
 export function eligibilityMode(p:Record<string,unknown>, e?:Record<string,unknown>|null):'Prospective'|'Retrospective'|null {

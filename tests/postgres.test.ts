@@ -155,7 +155,7 @@ test('isolated PostgreSQL schema, API reads, linked write workflows and rollback
       scoped=true;
       edgeServer = createEdgeApp().listen(0,'127.0.0.1'); await once(edgeServer,'listening');
       const edgeBase = 'http://127.0.0.1:' + (edgeServer.address() as {port:number}).port + '/clinxel-api';
-      const health=await fetch(edgeBase+'/health');assert.equal(health.status,200);const healthBody=await health.json();assert.equal(healthBody.performanceVersion,1);assert.equal(healthBody.clinicalWorkflowVersion,6);assert.equal(healthBody.portalWorkflowVersion,2);assert.equal(healthBody.enterpriseVersion,2);assert.equal(healthBody.platformVersion,1);assert.equal(healthBody.platformWorklistVersion,1);
+      const health=await fetch(edgeBase+'/health');assert.equal(health.status,200);const healthBody=await health.json();assert.equal(healthBody.performanceVersion,1);assert.equal(healthBody.clinicalWorkflowVersion,7);assert.equal(healthBody.portalWorkflowVersion,2);assert.equal(healthBody.enterpriseVersion,2);assert.equal(healthBody.platformVersion,1);assert.equal(healthBody.platformWorklistVersion,1);
       assert.equal((await fetch(edgeBase+'/api/users',{headers:{'x-user-id':'USR-01'}})).status,401);
       assert.equal((await fetch(edgeBase+'/api/users',{headers:{Authorization:'Bearer other-token'}})).status,401);
       assert.equal((await fetch(edgeBase+'/api/users',{headers:{Authorization:'Bearer staging-token',Origin:'https://example.org'}})).status,403);
@@ -436,11 +436,36 @@ test('isolated PostgreSQL schema, API reads, linked write workflows and rollback
       const returned=await edgeApi(subjectPath+'/profile','created');assert.equal(returned.participant.status,'Screened');assert.equal(returned.eligibility.final_status,'Returned');assert.equal(returned.consents[0].verification_status,'Returned');
       await edgeApi(subjectPath+'/enroll','pi',{enrolment_date:'2026-01-01'},409);
       await edgeApi(subjectPath+'/consent','pi',evidence,201);
-      await edgeApi(subjectPath+'/eligibility','pi',{responses});
-      await edgeApi(subjectPath+'/eligibility/review','pi',{decision:'Eligible',reason:'Synthetic re-review',source_reviewed:true,consent_verified:true});
+      // Electronic answer capture is optional, actual source-verified eligibility is not.
+      const sourceReview={decision:'Eligible',reason:'Synthetic source re-review',source_reviewed:true,consent_verified:true,all_criteria_met_from_source:true,source_reference:'SYNTHETIC-SOURCE-ELIGIBILITY'};
+      await edgeApi(subjectPath+'/eligibility','pi',{responses:{I1:'No',E1:'No'}});
+      await edgeApi(subjectPath+'/eligibility/review','pi',sourceReview,409);
+      await edgeApi(subjectPath+'/eligibility/review','pi',{decision:'Returned',reason:'Correct synthetic evidence',source_reviewed:true});
+      await edgeApi(subjectPath+'/consent','pi',evidence,201);
+      const partial=await edgeApi(subjectPath+'/eligibility','created',{responses:{I1:'Yes'}});
+      assert.equal(partial.status,'Saved');assert.equal(partial.missingItems.length,ELIGIBILITY_CRITERIA.length-1);
+      await edgeApi(subjectPath+'/eligibility/review','created',sourceReview,403);
+      await edgeApi(subjectPath+'/eligibility/review','pi',{...sourceReview,all_criteria_met_from_source:false},409);
+      await edgeApi(subjectPath+'/eligibility/review','pi',{...sourceReview,source_reference:''},409);
+      await edgeApi(subjectPath+'/eligibility/review','pi',sourceReview);
+      const partialApproved=await edgeApi(subjectPath+'/profile','pi');
+      assert.equal(JSON.parse(partialApproved.eligibility.criteria_json).responses.E1,'Unknown');
+      assert.equal(JSON.parse(partialApproved.eligibility.criteria_json).sourceConfirmation.allCriteriaMet,true);
       const enrolled=await edgeApi(subjectPath+'/enroll','pi',{enrolment_date:'2026-01-01'},201);
       assert.equal(enrolled.visitsCreated,8);
       const afterEnrollment=await edgeApi(subjectPath+'/profile','pi');
+      const late={responses:{E1:'No'},reason:'Synthetic late transcription from source',expectedUpdatedAt:afterEnrollment.eligibility.updated_at};
+      await edgeApi(subjectPath+'/eligibility/supplement','crc',late,404);
+      await edgeApi(subjectPath+'/eligibility/supplement','created',{...late,responses:{I1:'No'}},400);
+      await edgeApi(subjectPath+'/eligibility/supplement','created',late);
+      await edgeApi(subjectPath+'/eligibility/supplement','pi',late,409);
+      const afterSupplement=await edgeApi(subjectPath+'/profile','pi');
+      const lateData=JSON.parse(afterSupplement.eligibility.criteria_json);
+      assert.equal(lateData.responses.E1,'Unknown');assert.equal(lateData.supplementalDocumentation.E1.value,'No');assert.equal(afterSupplement.eligibility.confirmed_at,afterEnrollment.eligibility.confirmed_at);
+      await edgeApi(subjectPath+'/eligibility/supplement','pi',{responses:{E2:'Yes'},reason:'Synthetic source discrepancy',expectedUpdatedAt:afterSupplement.eligibility.updated_at});
+      const deviationProfile=await edgeApi(subjectPath+'/profile','pi');
+      assert.ok(deviationProfile.deviations.some((d:any)=>d.category==='Eligibility discrepancy'&&Number(d.ec_reporting_required)===1));
+      assert.equal(deviationProfile.participant.status,'Active');
       await edgeApi(subjectPath+'/details','pi',{implantation_date:'2025-12-31',expectedUpdatedAt:afterEnrollment.participant.updated_at,reason:'Protect visit anchor'},409);
       await edgeApi(subjectPath+'/details','pi',{primary_phone:'0000011114',expectedUpdatedAt:afterEnrollment.participant.updated_at,reason:'Synthetic phone correction'});
 

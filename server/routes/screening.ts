@@ -4,7 +4,7 @@ import {getDb,logAudit} from '../db/connection.js';
 import {route} from '../middleware/route.js';
 import {requirePermission} from '../middleware/auth.js';
 import {generateVisitSchedule} from '../services/visitScheduler.js';
-import {allowedSite,checklistComplete,checklistMet,eligibilityMode,consentVersionAllowed,currentDate,validDate,ELIGIBILITY_CRITERIA} from '../services/screeningWorkflow.js';
+import {allowedSite,normalizeChecklist,checklistMet,unknownCriteria,failedCriteria,validEligibilityApproval,eligibilityMode,consentVersionAllowed,currentDate,validDate,ELIGIBILITY_CRITERIA} from '../services/screeningWorkflow.js';
 
 export const screeningRouter=Router();
 const hosted=()=>process.env.PMP_MODE==='edge-staging';
@@ -88,17 +88,17 @@ screeningRouter.post('/participants/:id/eligibility',requirePermission('record_e
   const old=await eligibility(String(p.id)),mode=eligibilityMode(p,old);
   if(!mode)return res.status(409).json({error:'This eligibility record is finalized or not available for entry.'});
   if(old?.final_status==='Pending PI Confirmation')return res.status(409).json({error:'Checklist already awaits PI review. The PI must return it before editing.'});
-  const b=req.body||{},notes=String(b.notes||'').trim(),provisional=Number(p.is_provisional)===1;
-  if(!checklistComplete(b.responses)||notes.length>2000||(provisional&&!notes))return res.status(400).json({error:'Record all criterion responses. Provisional pathways require supporting notes.'});
+  const b=req.body||{},notes=String(b.notes||'').trim(),provisional=Number(p.is_provisional)===1,responses=normalizeChecklist(b.responses);
+  if(!responses||notes.length>2000||(provisional&&!notes))return res.status(400).json({error:'Use valid checklist responses. Unanswered electronic items may be left Unknown. Provisional pathways require supporting notes.'});
   if(mode==='Retrospective'&&!notes)return res.status(400).json({error:'Historical documentation requires the source evidence reference and reason for late entry.'});
-  const data={protocol:'Clinexel-PMP-001 v2.0',documentationMode:mode,responses:b.responses,notes};
+  const data={protocol:'Clinexel-PMP-001 v2.0',documentationMode:mode,responses,notes};
   const value=JSON.stringify(data),now=new Date().toISOString();
-  const preliminary=checklistMet(b.responses)?'Criteria recorded as met':'Requires PI assessment';
+  const preliminary=checklistMet(responses)?'Criteria recorded as met':failedCriteria(responses).length?'Requires PI assessment':'Electronic checklist incomplete';
   let id=String(old?.id||'ELG-'+crypto.randomUUID());
   if(old)await db.prepare("UPDATE eligibility_assessments SET criteria_json=?,preliminary_status=?,final_status='Pending PI Confirmation',screen_failure_reason=NULL,confirmed_by=NULL,confirmed_at=NULL,provisional_flag=?,provisional_notes=?,updated_at=? WHERE id=?").run(value,preliminary,provisional?1:0,notes,now,id);
   else await db.prepare("INSERT INTO eligibility_assessments (id,participant_record_id,criteria_json,preliminary_status,final_status,provisional_flag,provisional_notes,created_at,updated_at) VALUES (?,?,?,?,'Pending PI Confirmation',?,?,?,?)").run(id,p.id,value,preliminary,provisional?1:0,notes,now,now);
   await audit(req,p,mode==='Retrospective'?'SUBMIT_RETROSPECTIVE_ELIGIBILITY':'SUBMIT_ELIGIBILITY','eligibility',id,value,mode==='Retrospective'?'Late documentation; existing enrollment unchanged':'Submitted for PI assessment',old?String(old.criteria_json):undefined);
-  res.json({id});
+  res.json({id,status:'Saved',missingItems:unknownCriteria(responses)});
 }));
 screeningRouter.post('/participants/:id/eligibility/review',requirePermission('review'),route(async(req,res)=>{
   if(!hosted()||req.authUser!.role!=='Principal Investigator')return res.status(403).json({error:'Assigned PI required.'});
@@ -117,24 +117,32 @@ screeningRouter.post('/participants/:id/eligibility/review',requirePermission('r
   const c=await latestConsent(String(p.id));
   if(!['Eligible','Screen Failure','Returned'].includes(decision)||!reason||reason.length>2000||b.source_reviewed!==true)return res.status(400).json({error:'Record the PI decision, review confirmation, and reason.'});
   const site=await db.prepare('SELECT * FROM sites WHERE id=?').get(p.site_id);
-  const parsed=JSON.parse(String(e.criteria_json));
+  const parsed=JSON.parse(String(e.criteria_json)),responses=normalizeChecklist(parsed.responses);
+  if(!responses)return res.status(409).json({error:'Invalid checklist record. Return for correction.'});
+  const missing=unknownCriteria(responses),failed=failedCriteria(responses),sourceReference=typeof b.source_reference==='string'?b.source_reference.trim():'';
   if(decision==='Eligible'){
     const blockers:string[]=[];
     if(!allowedSite(site))blockers.push('Site EC approval is missing, inactive or expired');
     if(!consentOkay(c,site))blockers.push('Submit signed consent evidence using the current approved ICF and EC reference');
     if(b.consent_verified!==true)blockers.push('PI consent source review confirmation is required');
     if(Number(p.age)<18)blockers.push('Recorded age does not meet the minimum age criterion');
-    if(!checklistMet(parsed.responses)){const unmet=ELIGIBILITY_CRITERIA.filter(x=>parsed.responses?.[x.key]!==x.expected);blockers.push('Unmet or unknown checklist items: '+unmet.map(x=>x.key).join(', '));}
+    if(failed.length)blockers.push('Recorded criteria not met: '+failed.join(', '));
+    if(missing.length&&(b.all_criteria_met_from_source!==true||!sourceReference||sourceReference.length>250))blockers.push('Incomplete electronic checklist: PI must confirm all protocol criteria actually meet the approved source and record the source reference');
     if(blockers.length)return res.status(409).json({error:'Eligibility approval blocked. '+blockers.join('. ')+'. Review the actual source evidence; return the record for correction if needed.'});
   }
   const now=new Date().toISOString(),actor=req.authUser!;
-  await db.prepare('UPDATE eligibility_assessments SET final_status=?,screen_failure_reason=?,confirmed_by=?,confirmed_at=?,updated_at=? WHERE id=?').run(decision,decision==='Screen Failure'?reason:null,actor.id,now,now,e.id);
+  // Only an explicit PI decision can authorize enrollment with missing electronic entries.
+  // Keep the actual responses unchanged: never turn Unknown into Yes/No.
+  delete parsed.sourceConfirmation;
+  if(decision==='Eligible'&&missing.length)parsed.sourceConfirmation={allCriteriaMet:true,sourceReference,missingItems:missing,confirmedBy:actor.id,confirmedAt:now,reason};
+  await db.prepare('UPDATE eligibility_assessments SET final_status=?,screen_failure_reason=?,confirmed_by=?,confirmed_at=?,updated_at=?,criteria_json=? WHERE id=?').run(decision,decision==='Screen Failure'?reason:null,actor.id,now,now,JSON.stringify(parsed),e.id);
   if(c){
     if(decision==='Eligible')await db.prepare("UPDATE consent_records SET verification_status='Verified' WHERE id=?").run(c.id);
     else if(decision==='Returned'&&c.verification_status==='Pending PI Review')await db.prepare("UPDATE consent_records SET verification_status='Returned' WHERE id=?").run(c.id);
   }
   if(decision==='Eligible'||decision==='Screen Failure')await db.prepare('UPDATE participants SET status=?,provisional_reviewed_by=?,provisional_review_date=?,updated_at=? WHERE id=?').run(decision,Number(p.is_provisional)===1?actor.id:null,Number(p.is_provisional)===1?now.slice(0,10):null,now,p.id);
   await audit(req,p,'PI_ELIGIBILITY_REVIEW','eligibility',String(e.id),decision,reason,String(e.final_status));
+  if(decision==='Eligible'&&missing.length)await audit(req,p,'PI_SOURCE_ELIGIBILITY_CONFIRMATION','eligibility',String(e.id),JSON.stringify(parsed.sourceConfirmation),'Clinical criteria verified from source; electronic entries remain incomplete.');
   res.json({status:decision});
 }));
 screeningRouter.post('/participants/:id/enroll',requirePermission('create'),route(async(req,res)=>{
@@ -143,7 +151,7 @@ screeningRouter.post('/participants/:id/enroll',requirePermission('create'),rout
   if(!p)return res.status(404).json({error:'Participant not found.'});
   if(p.participant_id)return res.status(409).json({error:'Participant already enrolled.'});
   const site=await db.prepare('SELECT * FROM sites WHERE id=?'+rowLock()).get(p.site_id),e=await eligibility(String(p.id)),c=await latestConsent(String(p.id)),b=req.body||{};
-  if(!allowedSite(site)||p.status!=='Eligible'||e?.final_status!=='Eligible'||!e.confirmed_by||!e.confirmed_at||!checklistMet(JSON.parse(String(e.criteria_json)).responses)||!consentOkay(c,site)||c?.verification_status!=='Verified')
+  if(!allowedSite(site)||p.status!=='Eligible'||Number(p.age)<18||!validEligibilityApproval(e)||!consentOkay(c,site)||c?.verification_status!=='Verified')
     return res.status(409).json({error:'Enrollment blocked until approved consent and PI eligibility review are complete.'});
   const day=String(b.enrolment_date||''),implant=String(p.implantation_date||'');
   if(!validDate(day)||day< String(c!.consent_datetime).slice(0,10)||day>currentDate()||!validDate(implant)||implant>day)return res.status(400).json({error:'Confirm valid enrollment date after consent and on/after implantation.'});
@@ -151,6 +159,39 @@ screeningRouter.post('/participants/:id/enroll',requirePermission('create'),rout
   await db.prepare('UPDATE participants SET participant_id=?,status=?,enrolment_date=?,updated_at=? WHERE id=?').run(id,state,day,now,p.id);
   const actor=req.authUser!;
   const visits=await generateVisitSchedule(String(p.id),implant,actor.full_name,{userId:actor.id,userName:actor.full_name,userRole:actor.role,siteId:String(p.site_id)});
-  await audit(req,p,'ENROLL_APPROVED_SUBJECT','participant',String(p.id),id,'Consent and PI eligibility verified; generated '+visits.created+' visits');
+  const pending=unknownCriteria(JSON.parse(String(e!.criteria_json)).responses);
+  await audit(req,p,'ENROLL_APPROVED_SUBJECT','participant',String(p.id),id,'Consent and PI eligibility verified; generated '+visits.created+' visits'+(pending.length?'; electronic checklist items not entered: '+pending.join(', '):''));
   res.status(201).json({participantId:id,status:state,visitsCreated:visits.created});
+}));
+
+// Optional late transcription of previously unknown electronic items. Original
+// prospective PI confirmation and original responses are retained without rewriting history.
+screeningRouter.post('/participants/:id/eligibility/supplement',requirePermission('record_eligibility'),route(async(req,res)=>{
+  if(!hosted())return res.status(403).json({error:'Hosted staging workflow only.'});
+  const db=getDb(),p=await subject(req);
+  if(!p)return res.status(404).json({error:'Participant not found.'});
+  const e=await eligibility(String(p.id));
+  if(!p.participant_id||!validEligibilityApproval(e))return res.status(409).json({error:'An enrolled subject with prospective source confirmation is required.'});
+  const data=JSON.parse(String(e!.criteria_json)),prior=data.supplementalDocumentation||{};
+  if(!data.sourceConfirmation)return res.status(409).json({error:'No missing source-confirmed checklist items.'});
+  if(String(req.body?.expectedUpdatedAt)!==String(e!.updated_at))return res.status(409).json({error:'Checklist changed. Refresh before saving.'});
+  const responses=req.body?.responses,reason=typeof req.body?.reason==='string'?req.body.reason.trim():'';
+  if(!responses||typeof responses!=='object'||Array.isArray(responses)||!reason||reason.length>500)return res.status(400).json({error:'Record late source evidence and reason (max 500 characters).'});
+  const missing=unknownCriteria(data.responses).filter(k=>!Object.prototype.hasOwnProperty.call(prior,k));
+  const entries=Object.entries(responses);
+  if(!entries.length||entries.some(([key,value])=>!missing.some(k=>k===key)||!['Yes','No'].includes(String(value))||typeof value!=='string'))return res.status(400).json({error:'Only previously unrecorded electronic items may be entered. Original evidence cannot be overwritten.'});
+  const now=new Date().toISOString(),actor=req.authUser!,documented={...prior};
+  for(const [key,value] of entries)documented[key]={value,recordedBy:actor.id,recordedAt:now,reason};
+  data.supplementalDocumentation=documented;
+  const conflicts=entries.filter(([key,value])=>ELIGIBILITY_CRITERIA.find(c=>c.key===key)?.expected!==value).map(([key])=>key);
+  let deviationId:string|undefined;
+  if(conflicts.length){
+    // A discovered contradiction is not silently approved or backdated. Flag for PI/CRA follow-up.
+    deviationId='DEV-'+crypto.randomUUID();
+    await db.prepare("INSERT INTO protocol_deviations (id,site_id,participant_record_id,detection_date,occurrence_date,protocol_section,category,description,impact,ec_reporting_required,status,created_at) VALUES (?,?,?,?,?,'6.5.2','Eligibility discrepancy',?,'Requires PI assessment',1,'Open',?)").run(deviationId,p.site_id,p.id,currentDate(),String(p.enrolment_date||currentDate()),'Late eligibility documentation contradicts prospective source confirmation: '+conflicts.join(', '),now);
+    await audit(req,p,'FLAG_ELIGIBILITY_DISCREPANCY','protocol_deviation',deviationId,conflicts.join(', '),'PI assessment and applicable EC reporting required');
+  }
+  await db.prepare('UPDATE eligibility_assessments SET criteria_json=?,updated_at=? WHERE id=?').run(JSON.stringify(data),now,e!.id);
+  await audit(req,p,'SUPPLEMENT_ELIGIBILITY_DOCUMENTATION','eligibility',String(e!.id),JSON.stringify(documented),reason,JSON.stringify(prior));
+  res.json({status:'Saved',remainingItems:missing.filter(k=>!Object.prototype.hasOwnProperty.call(documented,k)),deviationId});
 }));
