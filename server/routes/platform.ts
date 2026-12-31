@@ -98,21 +98,25 @@ platformRouter.get('/studies/:id',endpoint(async(a,req)=>{
  const sid=String(req.params.id),st=await study(sid);
  const isAdmin=await admin(sid),sponsor=await can('sponsor_view',sid),grants=await all('study_users','study_id=? AND user_id=? AND active AND valid_to>=CURRENT_DATE',[sid,a.id]);
  const sites=await all('sites','study_id=?',[sid],'code'),forms=await all('forms','study_id=?',[sid],'code,version DESC');
- const stats=await db().prepare('SELECT count(*)::int AS screened,count(*) FILTER(WHERE status=\'Enrolled\' OR status=\'Completed\')::int AS enrolled,COALESCE(sum(submitted_count),0)::int AS submitted,COALESCE(sum(verified_count),0)::int AS verified,COALESCE(sum(open_queries),0)::int AS queries FROM '+S+'subjects WHERE study_id=?').get(sid);
- const siteStats=await db().prepare(`SELECT site_id,count(*)::int AS screened,count(*) FILTER(WHERE status IN ('Enrolled','Completed'))::int AS enrolled,COALESCE(sum(submitted_count),0)::int AS submitted,COALESCE(sum(verified_count),0)::int AS verified,COALESCE(sum(open_queries),0)::int AS queries FROM ${S}subjects WHERE study_id=? GROUP BY site_id`).all(sid);
+ const stats=await db().prepare('SELECT count(*)::int AS screened,count(*) FILTER(WHERE status IN (\'Enrolled\',\'Completed\',\'Withdrawn\'))::int AS enrolled,COALESCE(sum(submitted_count),0)::int AS submitted,COALESCE(sum(verified_count),0)::int AS verified,COALESCE(sum(sdv_count),0)::int AS sdv,COALESCE(sum(open_queries),0)::int AS queries FROM '+S+'subjects WHERE study_id=?').get(sid);
+ const siteStats=await db().prepare(`SELECT site_id,count(*)::int AS screened,count(*) FILTER(WHERE status IN ('Enrolled','Completed','Withdrawn'))::int AS enrolled,COALESCE(sum(submitted_count),0)::int AS submitted,COALESCE(sum(verified_count),0)::int AS verified,COALESCE(sum(sdv_count),0)::int AS sdv,COALESCE(sum(open_queries),0)::int AS queries FROM ${S}subjects WHERE study_id=? GROUP BY site_id`).all(sid);
  const operationsStats=await db().prepare(`SELECT count(*) FILTER(WHERE status<>'Approved' AND due_date<CURRENT_DATE)::int AS overdue,count(*) FILTER(WHERE status='Submitted')::int AS awaiting_review,count(*) FILTER(WHERE kind='etmf' AND status='Approved')::int AS documents FROM ${S}operations WHERE study_id=?`).get(sid);
+ const overdue=await db().prepare(`SELECT site_id,count(*) FILTER(WHERE status<>'Closed' AND due_date<CURRENT_DATE)::int AS overdue,count(*) FILTER(WHERE status<>'Closed')::int AS scheduled FROM ${S}query_deadlines WHERE study_id=? GROUP BY site_id`).all(sid);
+ const trend=await db().prepare(`SELECT to_char(date_trunc('month',enrolled_at AT TIME ZONE 'UTC'),'YYYY-MM') AS month,count(*)::int AS enrolled FROM ${S}subjects WHERE study_id=? AND enrolled_at IS NOT NULL AND status IN ('Enrolled','Completed','Withdrawn') GROUP BY 1 ORDER BY 1`).all(sid);
+ const breakdown=await db().prepare(`SELECT kind,status,count(*)::int AS count FROM ${S}operations WHERE study_id=? GROUP BY kind,status ORDER BY kind,status`).all(sid);
+ const finance=await db().prepare(`SELECT site_id,currency,COALESCE(sum(amount) FILTER(WHERE kind='budget' AND status='Approved'),0)::float8 AS budget,COALESCE(sum(amount) FILTER(WHERE kind='invoice' AND status='Approved'),0)::float8 AS invoiced,COALESCE(sum(amount) FILTER(WHERE kind='invoice' AND paid_at IS NOT NULL),0)::float8 AS paid FROM ${S}operations WHERE study_id=? AND kind IN ('budget','invoice') GROUP BY site_id,currency`).all(sid);
  const members=isAdmin?await all('study_users','study_id=?',[sid],'full_name'):grants;
- if(req.query.view==='overview')return {study:st,isAdmin,sponsor,grants,sites,forms,members,stats,siteStats,operationsStats};
- const operations=await db().prepare('SELECT id,study_id,site_id,title,kind,reference,details,due_date,status,revision,amount,file_name,file_hash,created_by,updated_at FROM '+S+'operations WHERE study_id=? ORDER BY updated_at DESC LIMIT 500').all(sid);
+ if(req.query.view==='overview')return {study:st,isAdmin,sponsor,grants,sites,forms,members,stats,siteStats,operationsStats,overdue,trend,breakdown,finance};
+ const operations=await db().prepare('SELECT id,study_id,site_id,title,kind,reference,details,due_date,status,revision,amount,currency,paid_at,payment_reference,file_name,file_hash,created_by,updated_at FROM '+S+'operations WHERE study_id=? ORDER BY updated_at DESC LIMIT 500').all(sid);
  const subjects=sponsor?[]:await db().prepare('SELECT id,study_id,site_id,code,status,submitted_count,verified_count,open_queries,created_at FROM '+S+'subjects WHERE study_id=? ORDER BY created_at DESC LIMIT 500').all(sid);
  const entries=sponsor?[]:await db().prepare('SELECT id,study_id,site_id,subject_id,form_id,revision,status,verified,updated_at FROM '+S+'entries WHERE study_id=? ORDER BY updated_at DESC LIMIT 1000').all(sid);
  const queries=sponsor?[]:await all('queries','study_id=?',[sid],'updated_at DESC');
- return {study:st,isAdmin,sponsor,grants,sites,forms,subjects,entries,queries,operations,members,stats,siteStats,operationsStats,audit:await db().prepare('SELECT '+auditProjection(sponsor)+' FROM '+S+'audit WHERE study_id=? ORDER BY created_at DESC,id LIMIT 100').all(sid)};
+ return {study:st,isAdmin,sponsor,grants,sites,forms,subjects,entries,queries,operations,members,stats,siteStats,operationsStats,overdue,trend,breakdown,finance,audit:await db().prepare('SELECT '+auditProjection(sponsor)+' FROM '+S+'audit WHERE study_id=? ORDER BY created_at DESC,id LIMIT 100').all(sid)};
 }));
 
 const subjectCols='id,study_id,site_id,code,status,submitted_count,verified_count,open_queries,created_at';
 const entryCols='id,study_id,site_id,subject_id,form_id,revision,status,verified,updated_at';
-const opsCols='id,study_id,site_id,title,kind,reference,details,due_date,status,revision,amount,file_name,file_hash,created_by,updated_at';
+const opsCols='id,study_id,site_id,title,kind,reference,details,due_date,status,revision,amount,currency,paid_at,payment_reference,file_name,file_hash,created_by,updated_at';
 function auditProjection(sponsor:boolean){
  const reason=sponsor?"CASE WHEN action IN ('SCREEN_SUBJECT','SAVE_DRAFT','SUBMIT_CRF','FIELD_SDV','RAISE_QUERY') OR action LIKE 'SUBJECT_%' OR action LIKE 'QUERY_%' OR action LIKE 'TEST_PI_%' THEN '[Clinical details restricted]' ELSE reason END AS reason":'reason';
  return 'id,study_id,site_id,actor_id,action,entity_id,'+reason+',created_at';
@@ -143,20 +147,30 @@ platformRouter.get('/studies/:id/subjects',endpoint(async(a,req)=>{
 platformRouter.get('/studies/:id/subjects/:subject/workspace',endpoint(async(a,req)=>{
  const sid=String(req.params.id),subject=String(req.params.subject);await clinicalStudy(a,sid);
  const sub=await db().prepare('SELECT '+subjectCols+' FROM '+S+'subjects WHERE study_id=? AND id=?').get(sid,subject);need(sub,'Subject not found.',404);need(await siteRole(a,sid,String(sub.site_id),clinical),'Subject not found.',404);
- const entries=await db().prepare('SELECT '+entryCols+' FROM '+S+'entries WHERE study_id=? AND subject_id=? ORDER BY form_id').all(sid,subject);
+ const entries=await db().prepare(`SELECT e.id,e.study_id,e.site_id,e.subject_id,e.form_id,e.revision,e.status,e.verified,e.updated_at,(SELECT count(*)::int FROM ${S}queries q WHERE q.entry_id=e.id AND q.status<>'Closed') AS open_queries FROM ${S}entries e WHERE e.study_id=? AND e.subject_id=? ORDER BY e.form_id`).all(sid,subject);
  return {subject:sub,entries};
+}));
+platformRouter.get('/studies/:id/subjects/:subject/compare',endpoint(async(a,req)=>{
+ const sid=String(req.params.id),subject=String(req.params.subject);await clinicalStudy(a,sid);
+ const sub=await one('subjects','study_id=? AND id=?',sid,subject);need(sub&&await siteRole(a,sid,String(sub.site_id),clinical),'Subject not found.',404);
+ const form=await one('forms','study_id=? AND id=? AND status=?',sid,txt(req.query.form,36),'Published');need(form,'Form not found.',404);
+ if(form.visit_day==null)return {};
+ const rows=await db().prepare(`SELECT f.visit_code,f.title,f.visit_day,f.definition,e.data FROM ${S}entries e JOIN ${S}forms f ON f.study_id=e.study_id AND f.id=e.form_id WHERE e.study_id=? AND e.subject_id=? AND e.status IN ('Submitted','Attested') AND f.status='Published' AND f.visit_day<? ORDER BY f.visit_day DESC,f.code LIMIT 100`).all(sid,subject,form.visit_day);
+ const found:Record<string,unknown>={};for(const item of rows)for(const field of (form.definition as Field[])){if(!Object.hasOwn(found,field.key)&&Object.hasOwn(item.data as object,field.key)&&(item.definition as Field[]).some(x=>x.key===field.key&&x.label===field.label&&x.type===field.type&&JSON.stringify(x.columns||[])===JSON.stringify(field.columns||[])))found[field.key]={visit:item.visit_code,title:item.title,value:(item.data as any)[field.key]}}
+ return found;
 }));
 platformRouter.get('/studies/:id/queries',endpoint(async(a,req)=>{
  const sid=String(req.params.id);await clinicalStudy(a,sid);
  const where=['q.study_id=?'],args:unknown[]=[sid];siteFilter(req,where,args,'q.');
  const status=txt(req.query.status,30);if(status){need(['Open','Answered','Closed'].includes(status),'Invalid query status.',400);where.push('q.status=?');args.push(status)}
  const subject=txt(req.query.subject,36);if(subject){need(AUTH_UUID.test(subject),'Invalid subject identifier.',400);where.push('e.subject_id=?');args.push(subject)}
- return listing(req,'q.id,q.study_id,q.site_id,q.entry_id,q.field_key,q.description,q.response,q.status,q.updated_at,e.subject_id,e.form_id,s.code AS subject_code,f.title AS form_title',S+'queries q JOIN '+S+'entries e ON e.study_id=q.study_id AND e.site_id=q.site_id AND e.id=q.entry_id JOIN '+S+'subjects s ON s.study_id=e.study_id AND s.site_id=e.site_id AND s.id=e.subject_id JOIN '+S+'forms f ON f.study_id=e.study_id AND f.id=e.form_id',where.join(' AND '),args,"CASE q.status WHEN 'Open' THEN 0 WHEN 'Answered' THEN 1 ELSE 2 END,q.updated_at DESC,q.id");
+ return listing(req,'q.id,q.study_id,q.site_id,q.entry_id,q.field_key,q.entry_revision,q.description,q.response,q.status,q.updated_at,d.due_date,e.subject_id,e.form_id,s.code AS subject_code,f.title AS form_title',S+'queries q JOIN '+S+'entries e ON e.study_id=q.study_id AND e.site_id=q.site_id AND e.id=q.entry_id JOIN '+S+'subjects s ON s.study_id=e.study_id AND s.site_id=e.site_id AND s.id=e.subject_id JOIN '+S+'forms f ON f.study_id=e.study_id AND f.id=e.form_id LEFT JOIN '+S+'query_deadlines d ON d.query_id=q.id AND d.study_id=q.study_id AND d.site_id=q.site_id',where.join(' AND '),args,"CASE q.status WHEN 'Open' THEN 0 WHEN 'Answered' THEN 1 ELSE 2 END,q.updated_at DESC,q.id");
 }));
 platformRouter.get('/studies/:id/operations',endpoint(async(a,req)=>{
  const sid=String(req.params.id);await study(sid);
  const where=['study_id=?'],args:unknown[]=[sid];siteFilter(req,where,args);
  const kind=txt(req.query.kind,30);need(['ctms','etmf'].includes(kind),'Invalid operation category.',400);where.push(kind==='etmf'?"kind='etmf'":"kind<>'etmf'");
+ const category=txt(req.query.category,30);if(category){need(kind==='ctms'&&['task','milestone','training','regulatory','budget','invoice','validation','amendment','deviation','safety'].includes(category),'Invalid CTMS record type.',400);where.push('kind=?');args.push(category)}
  const status=txt(req.query.status,30);if(status){need(['Draft','Submitted','Approved','Returned'].includes(status),'Invalid operation status.',400);where.push('status=?');args.push(status)}
  return listing(req,opsCols,S+'operations',where.join(' AND '),args,'updated_at DESC,id');
 }));
@@ -191,18 +205,21 @@ platformRouter.post('/studies/:id/members/:member/status',endpoint(async(a,req)=
  const sid=String(req.params.id),b=req.body||{};need(await admin(sid));const row=await one('study_users','study_id=? AND id=?',sid,String(req.params.member));need(row,'Member not found.',404);need(typeof b.active==='boolean'&&txt(b.reason,500),'Status and reason required.',400);
  await db().prepare('UPDATE '+S+'study_users SET active=? WHERE id=? AND study_id=?').run(b.active,row.id,sid);await log(a,sid,String(row.site_id),'MEMBER_STATUS',String(row.id),b.reason);return {ok:true};
 }));
-type Field={key:string;label:string;type:string;required:boolean;options?:string[]};
-function definition(raw:any):Field[]{
- need(Array.isArray(raw)&&raw.length>0&&raw.length<=50,'Define 1–50 CRF fields.',400);const keys=new Set<string>();
- return raw.map((f:any)=>{const key=txt(f.key,40),label=txt(f.label,120),type=String(f.type);need(/^[a-z][a-z0-9_]{0,39}$/.test(key)&&!['constructor','prototype'].includes(key)&&!keys.has(key)&&label&&['text','number','date','select'].includes(type),'Invalid or duplicate field.',400);keys.add(key);
+type Field={key:string;label:string;type:string;required:boolean;options?:string[];columns?:Field[];height_key?:string;weight_key?:string};
+function definition(raw:any,nested=false):Field[]{
+ need(Array.isArray(raw)&&raw.length>0&&raw.length<=(nested?12:50),'Define CRF fields (max 50, 12 per repeat group).',400);const keys=new Set<string>();
+ const result:Field[]=raw.map((f:any)=>{const key=txt(f.key,40),label=txt(f.label,120),type=String(f.type);need(/^[a-z][a-z0-9_]{0,39}$/.test(key)&&!['constructor','prototype'].includes(key)&&!keys.has(key)&&label&&(nested?['text','number','date','select']:['text','number','date','select','repeat','bmi']).includes(type),'Invalid or duplicate field.',400);keys.add(key);
   let options:string[]|undefined;if(type==='select'){need(Array.isArray(f.options)&&f.options.length>=2&&f.options.length<=30&&f.options.every((x:unknown)=>txt(x,100)),'Provide 2–30 options.',400);options=[...new Set<string>(f.options.map((x:string)=>x.trim()))];need(options.length>=2,'Distinct options required.',400)}
-  return {key,label,type,required:f.required!==false,...(options?{options}:{})};});
+  return {key,label,type,required:f.required!==false,...(options?{options}:{}),...(type==='repeat'?{columns:definition(f.columns,true)}:{}),...(type==='bmi'?{height_key:txt(f.height_key,40),weight_key:txt(f.weight_key,40)}:{})};});
+ for(const f of result.filter(f=>f.type==='bmi'))need(f.height_key!==f.weight_key&&result.some(x=>x.key===f.height_key&&x.type==='number')&&result.some(x=>x.key===f.weight_key&&x.type==='number'),'BMI requires distinct numeric height (cm) and weight (kg) fields.',400);
+ return result;
 }
 platformRouter.post('/studies/:id/forms',endpoint(async(a,req)=>{
  const sid=String(req.params.id),b=req.body||{};await design(sid);need(await admin(sid)||await siteRole(a,sid,null,['DM','PM']));
  const c=code(b.code),visit=code(b.visit_code),title=txt(b.title,120),ref=txt(b.source_ref,200),fields=definition(b.fields);
  need(c&&visit&&title&&ref,'CRF code, visit, title and protocol reference required.',400);need(!await one('forms','study_id=? AND code=?',sid,c),'CRF code already used. New versions require protocol amendment review.',409);
- const fid=id();await db().prepare('INSERT INTO '+S+'forms(id,study_id,code,visit_code,title,definition,source_ref,created_by) VALUES (?,?,?,?,?,?::jsonb,?,?)').run(fid,sid,c,visit,title,JSON.stringify(fields),ref,a.id);
+ const visitDay=b.visit_day===''||b.visit_day==null?null:Number(b.visit_day);need(visitDay===null||Number.isInteger(visitDay)&&visitDay>=-3650&&visitDay<=36500,'Invalid protocol visit day.',400);
+ const fid=id();await db().prepare('INSERT INTO '+S+'forms(id,study_id,code,visit_code,title,definition,source_ref,created_by,visit_day) VALUES (?,?,?,?,?,?::jsonb,?,?,?)').run(fid,sid,c,visit,title,JSON.stringify(fields),ref,a.id,visitDay);
  await log(a,sid,null,'DRAFT_CRF',fid,ref);return {id:fid};
 }));
 platformRouter.post('/studies/:id/forms/:form/review',endpoint(async(a,req)=>{
@@ -244,18 +261,22 @@ platformRouter.post('/studies/:id/subjects/:subject/status',endpoint(async(a,req
   const available=await db().prepare('SELECT count(*)::int n FROM '+S+'forms WHERE study_id=? AND status=\'Published\'').get(sid);
   need(Number(sub.submitted_count)>=Number(available?.n)&&Number(sub.verified_count)>=Number(available?.n)&&Number(sub.open_queries)===0,'Complete and verify all CRFs and close queries first.',409);
  }
- need(txt(b.reason,500),'Reason required.',400);await db().prepare('UPDATE '+S+'subjects SET status=?,consent_ref=? WHERE study_id=? AND id=?').run(b.status,ref||sub.consent_ref,sid,sub.id);await log(a,sid,String(sub.site_id),'SUBJECT_'+String(b.status).toUpperCase(),String(sub.id),b.reason);return {ok:true};
+ need(txt(b.reason,500),'Reason required.',400);await db().prepare('UPDATE '+S+'subjects SET status=?,consent_ref=?,enrolled_at=CASE WHEN ?=\'Enrolled\' THEN now() ELSE enrolled_at END WHERE study_id=? AND id=?').run(b.status,ref||sub.consent_ref,b.status,sid,sub.id);await log(a,sid,String(sub.site_id),'SUBJECT_'+String(b.status).toUpperCase(),String(sub.id),b.reason);return {ok:true};
 }));
 async function recalc(studyId:string,siteId:string,subject:string){
- const counts=await db().prepare(`SELECT count(*) FILTER(WHERE status IN ('Submitted','Attested'))::int AS submitted,count(*) FILTER(WHERE verified AND status='Attested')::int AS verified FROM ${S}entries WHERE study_id=? AND subject_id=?`).get(studyId,subject);
+ const counts=await db().prepare(`SELECT count(*) FILTER(WHERE status IN ('Submitted','Attested'))::int AS submitted,count(*) FILTER(WHERE verified AND status='Attested')::int AS verified,count(*) FILTER(WHERE verified)::int AS sdv FROM ${S}entries WHERE study_id=? AND subject_id=?`).get(studyId,subject);
  const q=await db().prepare('SELECT count(*)::int n FROM '+S+'queries q JOIN '+S+'entries e ON e.id=q.entry_id WHERE q.study_id=? AND e.subject_id=? AND q.status<>\'Closed\'').get(studyId,subject);
- await db().prepare('UPDATE '+S+'subjects SET submitted_count=?,verified_count=?,open_queries=? WHERE study_id=? AND site_id=? AND id=?').run(counts?.submitted||0,counts?.verified||0,q?.n||0,studyId,siteId,subject);
+ await db().prepare('UPDATE '+S+'subjects SET submitted_count=?,verified_count=?,open_queries=?,sdv_count=? WHERE study_id=? AND site_id=? AND id=?').run(counts?.submitted||0,counts?.verified||0,q?.n||0,counts?.sdv||0,studyId,siteId,subject);
 }
-function cleanData(fields:Field[],raw:any,submit:boolean){need(raw&&typeof raw==='object'&&!Array.isArray(raw),'Invalid CRF data.',400);const data:Record<string,unknown>={};for(const f of fields){const v=raw[f.key];if(v===''||v===null||v===undefined){need(!submit||!f.required,'Complete required field: '+f.label,400);continue}
-  if(f.type==='number'){need((typeof v==='number'||typeof v==='string')&&String(v).trim()!==''&&Number.isFinite(Number(v)),'Invalid number: '+f.label,400);data[f.key]=Number(v)}
+function cleanData(fields:Field[],raw:any,submit:boolean){need(raw&&typeof raw==='object'&&!Array.isArray(raw),'Invalid CRF data.',400);const data:Record<string,unknown>={};for(const f of fields){if(f.type==='bmi')continue;const v=raw[f.key];if(v===''||v===null||v===undefined){need(!submit||!f.required,'Complete required field: '+f.label,400);continue}
+  if(f.type==='repeat'){need(Array.isArray(v)&&v.length<=50,'Maximum 50 rows: '+f.label,400);need(!submit||!f.required||v.length>0,'Add required rows: '+f.label,400);data[f.key]=v.map(row=>{const cleaned=cleanData(f.columns!,row,submit);need(!submit||Object.keys(cleaned).length>0,'Remove empty row: '+f.label,400);return cleaned;});}
+  else if(f.type==='number'){need((typeof v==='number'||typeof v==='string')&&String(v).trim()!==''&&Number.isFinite(Number(v)),'Invalid number: '+f.label,400);data[f.key]=Number(v)}
   else if(f.type==='date'){need(date(v),'Invalid date: '+f.label,400);data[f.key]=v}
   else{need(typeof v==='string'&&v.trim().length>0&&v.length<=1000&&(f.type!=='select'||f.options?.includes(v)),'Invalid value: '+f.label,400);data[f.key]=v}
- }return data}
+ }
+ for(const f of fields.filter(f=>f.type==='bmi')){const h=Number(data[f.height_key!]),w=Number(data[f.weight_key!]),bmi=w/(h/100)**2;need(!submit||!f.required||h>0&&w>0&&Number.isFinite(bmi),'Positive height and weight required for '+f.label,400);if(h>0&&w>0&&Number.isFinite(bmi))data[f.key]=Math.round(bmi*10)/10;}
+ return data}
+function fieldPaths(data:Record<string,any>){const paths:string[]=[];for(const [key,value] of Object.entries(data)){if(Array.isArray(value)){if(!value.length)paths.push(key);else value.forEach((row,i)=>Object.keys(row).forEach(col=>paths.push(key+'.'+i+'.'+col)));}else paths.push(key);}return paths;}
 async function snapshot(a:Actor,studyId:string,siteId:string,entryId:string,revision:number,status:string,data:unknown,reason:string){await db().prepare('INSERT INTO '+S+'entry_versions(id,study_id,site_id,entry_id,revision,status,data,reason,actor_id) VALUES (?,?,?,?,?,?,?::jsonb,?,?)').run(id(),studyId,siteId,entryId,revision,status,JSON.stringify(data),reason,a.id)}
 platformRouter.get('/studies/:id/entries/:entry',endpoint(async(a,req)=>{const sid=String(req.params.id);await study(sid);need(!await can('sponsor_view',sid),'EDC entry not found.',404);const e=await one('entries','study_id=? AND id=?',sid,String(req.params.entry));need(e,'EDC entry not found.',404);return {...e,history:await all('entry_versions','entry_id=?',[e.id],'revision DESC')}}));
 platformRouter.post('/studies/:id/entries',endpoint(async(a,req)=>{
@@ -267,12 +288,12 @@ platformRouter.post('/studies/:id/entries',endpoint(async(a,req)=>{
  const data=cleanData(form.definition as Field[],b.data,submit),eid=old?String(old.id):id();
  if(old){need(txt(b.reason,500)||old.status==='Draft','Correction reason required for submitted data.',400);await db().prepare('UPDATE '+S+'entries SET data=?::jsonb,revision=revision+1,status=?,sdv=\'{}\',verified=false,updated_at=now() WHERE id=?').run(JSON.stringify(data),b.status,eid)}
  else await db().prepare('INSERT INTO '+S+'entries(id,study_id,site_id,subject_id,form_id,data,status,created_by) VALUES (?,?,?,?,?,?::jsonb,?,?)').run(eid,sid,siteId,sub.id,form.id,JSON.stringify(data),b.status,a.id);
- await snapshot(a,sid,siteId,eid,Number(old?.revision||0)+1,b.status,data,txt(b.reason,500));await recalc(sid,siteId,String(sub.id));await log(a,sid,siteId,submit?'SUBMIT_CRF':'SAVE_DRAFT',eid,txt(b.reason,500));return {id:eid,revision:Number(old?.revision||0)+1,status:b.status};
+ await snapshot(a,sid,siteId,eid,Number(old?.revision||0)+1,b.status,data,txt(b.reason,500));await recalc(sid,siteId,String(sub.id));await log(a,sid,siteId,submit?'SUBMIT_CRF':'SAVE_DRAFT',eid,txt(b.reason,500));return {id:eid,revision:Number(old?.revision||0)+1,status:b.status,data};
 }));
 platformRouter.post('/studies/:id/entries/:entry/sdv',endpoint(async(a,req)=>{
  const sid=String(req.params.id),b=req.body||{};await active(sid);need(!await can('sponsor_view',sid),'Sponsor accounts cannot edit clinical data.');const e=await one('entries','study_id=? AND id=? FOR UPDATE',sid,String(req.params.entry));need(e,'Form not found.',404);const site=String(e.site_id);need(await siteRole(a,sid,site,monitors));
- const f=await one('forms','study_id=? AND id=?',sid,e.form_id);const key=txt(b.field,40),reason=txt(b.reason,500);need(['Submitted','Attested'].includes(String(e.status))&&Number(b.expectedRevision)===Number(e.revision)&&f&&Object.hasOwn(e.data as object,key)&&['Verified','Discrepancy'].includes(b.status)&&reason,'Review current submitted field and record source reason.',409);
- const sdv={...(e.sdv as Record<string,any>),[key]:{status:b.status,reason,actor:a.id,revision:e.revision}};const keys=Object.keys(e.data as object);const verified=keys.length>0&&keys.every(k=>sdv[k]?.status==='Verified'&&sdv[k]?.revision===e.revision);
+ const f=await one('forms','study_id=? AND id=?',sid,e.form_id);const key=txt(b.field,150),reason=txt(b.reason,500);need(['Submitted','Attested'].includes(String(e.status))&&Number(b.expectedRevision)===Number(e.revision)&&f&&fieldPaths(e.data as Record<string,any>).includes(key)&&['Verified','Discrepancy'].includes(b.status)&&reason,'Review current submitted field and record source reason.',409);
+ const sdv={...(e.sdv as Record<string,any>),[key]:{status:b.status,reason,actor:a.id,revision:e.revision}};const keys=fieldPaths(e.data as Record<string,any>);const verified=keys.length>0&&keys.every(k=>sdv[k]?.status==='Verified'&&sdv[k]?.revision===e.revision);
  await db().prepare('UPDATE '+S+'entries SET sdv=?::jsonb,verified=?,updated_at=now() WHERE id=?').run(JSON.stringify(sdv),verified,e.id);await recalc(sid,site,String(e.subject_id));await log(a,sid,site,'FIELD_SDV',String(e.id),key+': '+b.status+' - '+reason);return {verified};
 }));
 platformRouter.post('/studies/:id/entries/:entry/attest',endpoint(async(a,req)=>{
@@ -283,13 +304,14 @@ platformRouter.post('/studies/:id/entries/:entry/attest',endpoint(async(a,req)=>
  await snapshot(a,sid,site,String(e.id),Number(e.revision)+1,status,e.data,txt(b.reason,500));await recalc(sid,site,String(e.subject_id));await log(a,sid,site,'TEST_PI_'+b.action.toUpperCase(),String(e.id),txt(b.reason,500)+' | snapshot '+crypto.createHash('sha256').update(JSON.stringify(e.data)).digest('hex'));return {status};
 }));
 platformRouter.post('/studies/:id/queries',endpoint(async(a,req)=>{
- const sid=String(req.params.id),b=req.body||{};await active(sid);need(!await can('sponsor_view',sid),'Sponsor accounts cannot edit clinical data.');const e=await one('entries','study_id=? AND id=?',sid,txt(b.entry_id,36));need(e,'Form not found.',404);const site=String(e.site_id);need(await siteRole(a,sid,site,monitors));const key=txt(b.field_key,40),description=txt(b.description,1000);need(['Submitted','Attested'].includes(String(e.status))&&Object.hasOwn(e.data as object,key)&&description,'Select submitted field and enter query.',400);need(b.expectedRevision===undefined||Number(b.expectedRevision)===Number(e.revision),'Form changed. Reopen the current revision.',409);
- const qid=id();await db().prepare('INSERT INTO '+S+'queries(id,study_id,site_id,entry_id,field_key,description,created_by) VALUES (?,?,?,?,?,?,?)').run(qid,sid,site,e.id,key,description,a.id);await recalc(sid,site,String(e.subject_id));await log(a,sid,site,'RAISE_QUERY',qid,key);return {id:qid};
+ const sid=String(req.params.id),b=req.body||{};await active(sid);need(!await can('sponsor_view',sid),'Sponsor accounts cannot edit clinical data.');const e=await one('entries','study_id=? AND id=?',sid,txt(b.entry_id,36));need(e,'Form not found.',404);const site=String(e.site_id);need(await siteRole(a,sid,site,monitors));const key=txt(b.field_key,150),description=txt(b.description,1000);need(['Submitted','Attested'].includes(String(e.status))&&fieldPaths(e.data as Record<string,any>).includes(key)&&description,'Select submitted field and enter query.',400);need(b.expectedRevision===undefined||Number(b.expectedRevision)===Number(e.revision),'Form changed. Reopen the current revision.',409);
+ need(!b.due_date||date(b.due_date),'Invalid query due date.',400);
+ const qid=id();await db().prepare('INSERT INTO '+S+'queries(id,study_id,site_id,entry_id,field_key,description,created_by,entry_revision) VALUES (?,?,?,?,?,?,?,?)').run(qid,sid,site,e.id,key,description,a.id,e.revision);if(b.due_date)await db().prepare('INSERT INTO '+S+'query_deadlines(query_id,study_id,site_id,due_date,status) VALUES (?,?,?,?,?)').run(qid,sid,site,b.due_date,'Open');await recalc(sid,site,String(e.subject_id));await log(a,sid,site,'RAISE_QUERY',qid,key);return {id:qid};
 }));
 platformRouter.post('/studies/:id/queries/:query',endpoint(async(a,req)=>{
  const sid=String(req.params.id),b=req.body||{};await active(sid);need(!await can('sponsor_view',sid),'Sponsor accounts cannot edit clinical data.');const q=await one('queries','study_id=? AND id=? FOR UPDATE',sid,String(req.params.query));need(q,'Query not found.',404);const site=String(q.site_id),message=txt(b.message,1000);need(message,'Response/reason required.',400);let next:string;
  if(b.action==='Respond'&&q.status==='Open'&&await siteRole(a,sid,site,editors))next='Answered';else if(b.action==='Close'&&q.status==='Answered'&&await siteRole(a,sid,site,monitors))next='Closed';else throw new Problem(403,'Invalid query action.');
- await db().prepare('UPDATE '+S+'queries SET response=?,status=?,updated_at=now() WHERE id=?').run(next==='Answered'?message:q.response,next,q.id);
+ await db().prepare('UPDATE '+S+'queries SET response=?,status=?,updated_at=now() WHERE id=?').run(next==='Answered'?message:q.response,next,q.id);await db().prepare('UPDATE '+S+'query_deadlines SET status=? WHERE query_id=? AND study_id=? AND site_id=?').run(next,q.id,sid,site);
  const e=await one('entries','id=?',q.entry_id);if(e)await recalc(sid,site,String(e.subject_id));await log(a,sid,site,'QUERY_'+next.toUpperCase(),String(q.id),message);return {status:next};
 }));
 platformRouter.post('/studies/:id/operations',endpoint(async(a,req)=>{
@@ -301,10 +323,15 @@ platformRouter.post('/studies/:id/operations',endpoint(async(a,req)=>{
  if(site)need(await one('sites','study_id=? AND id=?',sid,site),'Site not found.',404);
  const amount=['budget','invoice'].includes(kind)?Number(b.amount):null;need(amount===null||Number.isFinite(amount)&&amount>0&&amount<=1e10,'Valid amount required.',400);
  let fileName=null,hash=null,base64=null;if(b.file_base64){need(kind==='etmf'&&typeof b.file_base64==='string'&&b.file_base64.length<=270000&&/^[A-Za-z0-9+/]+={0,2}$/.test(b.file_base64),'Synthetic PDF only, max 200 KB.',400);const file=Buffer.from(b.file_base64,'base64');need(file.length<=200000&&file.subarray(0,5).toString()==='%PDF-','Invalid PDF.',400);fileName=txt(b.file_name,120).replace(/[^\w. -]/g,'_');need(fileName.toLowerCase().endsWith('.pdf'),'PDF filename required.',400);hash=crypto.createHash('sha256').update(file).digest('hex');base64=file.toString('base64')}
- const rid=id();await db().prepare('INSERT INTO '+S+'operations(id,study_id,site_id,title,kind,reference,details,due_date,amount,file_name,file_hash,file_base64,created_by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)').run(rid,sid,site,title,kind,reference,details,b.due_date||null,amount,fileName,hash,base64,a.id);await log(a,sid,site,'CREATE_'+kind.toUpperCase(),rid);return {id:rid};
+ const currency=txt(b.currency,3).toUpperCase()||null;need(amount===null?!b.currency:!!currency&&/^[A-Z]{3}$/.test(currency),'A three-letter currency is required for financial records only.',400);
+ const rid=id();await db().prepare('INSERT INTO '+S+'operations(id,study_id,site_id,title,kind,reference,details,due_date,amount,file_name,file_hash,file_base64,created_by,currency) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)').run(rid,sid,site,title,kind,reference,details,b.due_date||null,amount,fileName,hash,base64,a.id,currency);await log(a,sid,site,'CREATE_'+kind.toUpperCase(),rid);return {id:rid};
 }));
 platformRouter.post('/studies/:id/operations/:record',endpoint(async(a,req)=>{
- const sid=String(req.params.id),b=req.body||{};const st=await study(sid,true);need(st.status!=='Closed','Study closed.',423);const r=await one('operations','study_id=? AND id=? FOR UPDATE',sid,String(req.params.record));need(r,'Record not found.',404);need(Number(b.revision)===Number(r.revision)&&txt(b.reason,500),'Current revision and reason required.',409);let next:string;
+ const sid=String(req.params.id),b=req.body||{};const st=await study(sid,true);need(st.status!=='Closed','Study closed.',423);const r=await one('operations','study_id=? AND id=? FOR UPDATE',sid,String(req.params.record));need(r,'Record not found.',404);need(Number(b.revision)===Number(r.revision)&&txt(b.reason,500),'Current revision and reason required.',409);if(b.action==='Record payment'){
+  need(await admin(sid),'Sponsor Admin required.');const ref=txt(b.payment_reference,200);need(r.kind==='invoice'&&r.status==='Approved'&&r.currency&&r.paid_at==null&&ref,'Approved unpaid invoice with currency and payment reference required.',409);
+  await db().prepare('UPDATE '+S+'operations SET paid_at=now(),payment_reference=?,revision=revision+1,updated_at=now() WHERE id=?').run(ref,r.id);await log(a,sid,r.site_id?String(r.site_id):null,'INVOICE_PAYMENT_RECORDED',String(r.id),b.reason);return {status:'Approved',paid:true};
+ }
+ let next:string;
  if(b.action==='Submit'&&['Draft','Returned'].includes(String(r.status))&&r.created_by===a.id)next='Submitted';else if(['Approve','Return'].includes(b.action)&&r.status==='Submitted'&&r.created_by!==a.id&&(await admin(sid)||(!['budget','invoice','validation','amendment'].includes(String(r.kind))&&r.site_id&&await siteRole(a,sid,String(r.site_id),['QA','PM','PI']))))next=b.action==='Approve'?'Approved':'Returned';else throw new Problem(403,'Independent authorized review required.');
  await db().prepare('UPDATE '+S+'operations SET status=?,revision=revision+1,updated_at=now() WHERE id=?').run(next,r.id);await log(a,sid,r.site_id?String(r.site_id):null,'OPERATIONS_'+next.toUpperCase(),String(r.id),b.reason);return {status:next};
 }));

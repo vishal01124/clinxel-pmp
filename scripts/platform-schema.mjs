@@ -19,6 +19,17 @@ export function buildPlatformSql({test=false}={}){
  CREATE TABLE IF NOT EXISTS ${s}.queries(id text PRIMARY KEY,study_id text NOT NULL,site_id text NOT NULL,entry_id text NOT NULL,field_key text NOT NULL,description text NOT NULL,response text NOT NULL DEFAULT '',status text NOT NULL DEFAULT 'Open' CHECK(status IN ('Open','Answered','Closed')),created_by text NOT NULL,updated_at timestamptz NOT NULL DEFAULT now(),FOREIGN KEY(study_id,site_id,entry_id) REFERENCES ${s}.entries(study_id,site_id,id));
  CREATE TABLE IF NOT EXISTS ${s}.operations(id text PRIMARY KEY,study_id text NOT NULL REFERENCES ${s}.studies(id),site_id text,title text NOT NULL,kind text NOT NULL CHECK(kind IN ('task','milestone','training','regulatory','budget','invoice','etmf','validation','amendment','deviation','safety')),reference text NOT NULL,details text NOT NULL,due_date date,status text NOT NULL DEFAULT 'Draft' CHECK(status IN ('Draft','Submitted','Approved','Returned')),revision integer NOT NULL DEFAULT 1,amount numeric(14,2),file_name text,file_hash text,file_base64 text,created_by text NOT NULL,updated_at timestamptz NOT NULL DEFAULT now(),FOREIGN KEY(study_id,site_id) REFERENCES ${s}.sites(study_id,id));
  CREATE TABLE IF NOT EXISTS ${s}.audit(id text PRIMARY KEY,study_id text NOT NULL REFERENCES ${s}.studies(id),site_id text,actor_id text NOT NULL,action text NOT NULL,entity_id text NOT NULL,reason text NOT NULL DEFAULT '',created_at timestamptz NOT NULL DEFAULT now(),FOREIGN KEY(study_id,site_id) REFERENCES ${s}.sites(study_id,id));
+ ALTER TABLE ${s}.queries ADD COLUMN IF NOT EXISTS entry_revision integer;
+ ALTER TABLE ${s}.forms ADD COLUMN IF NOT EXISTS visit_day integer CHECK(visit_day BETWEEN -3650 AND 36500);
+ ALTER TABLE ${s}.subjects ADD COLUMN IF NOT EXISTS enrolled_at timestamptz;
+ ALTER TABLE ${s}.subjects ADD COLUMN IF NOT EXISTS sdv_count integer NOT NULL DEFAULT 0;
+ UPDATE ${s}.subjects s SET sdv_count=(SELECT count(*)::int FROM ${s}.entries e WHERE e.subject_id=s.id AND e.study_id=s.study_id AND e.verified) WHERE sdv_count IS DISTINCT FROM (SELECT count(*)::int FROM ${s}.entries e WHERE e.subject_id=s.id AND e.study_id=s.study_id AND e.verified);
+ ALTER TABLE ${s}.operations ADD COLUMN IF NOT EXISTS currency text CHECK(currency ~ '^[A-Z]{3}$');
+ ALTER TABLE ${s}.operations ADD COLUMN IF NOT EXISTS payment_reference text;
+ ALTER TABLE ${s}.operations ADD COLUMN IF NOT EXISTS paid_at timestamptz;
+ CREATE TABLE IF NOT EXISTS ${s}.query_deadlines(query_id text PRIMARY KEY REFERENCES ${s}.queries(id),study_id text NOT NULL,site_id text NOT NULL,due_date date NOT NULL,status text NOT NULL CHECK(status IN ('Open','Answered','Closed')),FOREIGN KEY(study_id,site_id) REFERENCES ${s}.sites(study_id,id));
+ CREATE INDEX IF NOT EXISTS platform_deadlines_study ON ${s}.query_deadlines(study_id,site_id,status,due_date);
+ CREATE INDEX IF NOT EXISTS platform_enrollment_trend ON ${s}.subjects(study_id,enrolled_at);
  CREATE OR REPLACE FUNCTION ${s}.operator() RETURNS boolean LANGUAGE sql STABLE SET search_path TO pg_catalog,clinxel_pmp AS $$ SELECT COALESCE(clinxel_pmp.clinxel_actor_role()='System Administrator',false) $$;
  CREATE OR REPLACE FUNCTION ${s}.company_admin(x text) RETURNS boolean LANGUAGE sql STABLE SET search_path TO pg_catalog,${s} AS $$ SELECT EXISTS(SELECT 1 FROM ${s}.company_users WHERE company_id=x AND user_id=${actor} AND active AND role='Sponsor Admin') $$;
  CREATE OR REPLACE FUNCTION ${s}.company_member(x text) RETURNS boolean LANGUAGE sql STABLE SET search_path TO pg_catalog,${s} AS $$ SELECT EXISTS(SELECT 1 FROM ${s}.company_users WHERE company_id=x AND user_id=${actor} AND active) $$;
@@ -59,13 +70,14 @@ export function buildPlatformSql({test=false}={}){
   entries:{select:rawClinical,insert:`(created_by=${actor} AND ${edit})`,update:`(${edit} OR ${monitor})`},
   entry_versions:{select:rawClinical,insert:`(actor_id=${actor} AND ${edit})`},
   queries:{select:rawClinical,insert:`(created_by=${actor} AND ${monitor})`,update:`(${edit} OR ${monitor})`},
+  query_deadlines:{select:subjectRead,insert:monitor,update:`(${edit} OR ${monitor})`},
   operations:{select:opsRead,insert:`(created_by=${actor} AND (${sa('study_id')} OR (site_id IS NOT NULL AND ${role('study_id','site_id',staff)} AND (kind NOT IN ('budget','invoice') OR ${role('study_id','site_id',['Finance','PM'])}))))`,update:`(${sa('study_id')} OR (site_id IS NOT NULL AND ${role('study_id','site_id',staff)} AND (kind NOT IN ('budget','invoice') OR ${role('study_id','site_id',['Finance','PM'])})))`},
   audit:{select:`(${s}.sponsor_view(study_id) OR (site_id IS NOT NULL AND ${site('study_id','site_id')}) OR actor_id=${actor})`,insert:`(actor_id=${actor} AND (${sa('study_id')} OR (site_id IS NOT NULL AND ${site('study_id','site_id')}) OR ${s}.has_study(study_id)))`}
  };
  for(const [table,rules] of Object.entries(policies)){
   sql+=`ALTER TABLE ${s}.${table} ENABLE ROW LEVEL SECURITY; REVOKE ALL ON ${s}.${table} FROM PUBLIC${test?'':', anon, authenticated'}; REVOKE ALL ON ${s}.${table} FROM ${r};\n`;
   for(const [verb,predicate] of Object.entries(rules)){
-   const columns=verb==='update'?({company_users:'(active)',study_users:'(active,valid_to)',studies:'(status)',sites:'(status,ec_reference)',forms:'(status,reviewed_by)',subjects:'(status,consent_ref,submitted_count,verified_count,open_queries)',entries:'(data,revision,status,sdv,verified,updated_at)',queries:'(response,status,updated_at)',operations:'(status,revision,updated_at)'}[table]||''):'';
+   const columns=verb==='update'?({company_users:'(active)',study_users:'(active,valid_to)',studies:'(status)',sites:'(status,ec_reference)',forms:'(status,reviewed_by)',subjects:'(status,consent_ref,submitted_count,verified_count,open_queries,enrolled_at,sdv_count)',entries:'(data,revision,status,sdv,verified,updated_at)',queries:'(response,status,updated_at)',query_deadlines:'(status)',operations:'(status,revision,updated_at,payment_reference,paid_at)'}[table]||''):'';
    sql+=`GRANT ${verb.toUpperCase()}${columns} ON ${s}.${table} TO ${r}; DROP POLICY IF EXISTS platform_${verb} ON ${s}.${table}; CREATE POLICY platform_${verb} ON ${s}.${table} FOR ${verb.toUpperCase()} TO ${r} ${verb==='insert'?`WITH CHECK (${predicate})`:`USING (${predicate})${verb==='update'?` WITH CHECK (${predicate})`:''}`};\n`;
   }
  }
