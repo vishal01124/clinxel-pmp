@@ -4,7 +4,7 @@ import {getDb,logAudit} from '../db/connection.js';
 import {route} from '../middleware/route.js';
 import {requirePermission} from '../middleware/auth.js';
 import {generateVisitSchedule} from '../services/visitScheduler.js';
-import {allowedSite,checklistComplete,checklistMet,eligibilityMode,consentVersionAllowed,currentDate,validDate} from '../services/screeningWorkflow.js';
+import {allowedSite,checklistComplete,checklistMet,eligibilityMode,consentVersionAllowed,currentDate,validDate,ELIGIBILITY_CRITERIA} from '../services/screeningWorkflow.js';
 
 export const screeningRouter=Router();
 const hosted=()=>process.env.PMP_MODE==='edge-staging';
@@ -30,6 +30,29 @@ function audit(req:Request,p:Record<string,unknown>,action:string,type:string,id
   const a=req.authUser!;
   return logAudit({userId:a.id,userName:a.full_name,userRole:a.role,siteId:String(p.site_id),participantId:String(p.id),action,entityType:type,entityId:id,newValue,reason,previousValue:oldValue});
 }
+export async function returnProspectiveReview(req:Request,p:Record<string,unknown>,reason:string,returnConsent:boolean){
+  const db=getDb(),now=new Date().toISOString(),e=await eligibility(String(p.id)),c=await latestConsent(String(p.id));
+  if(e&&e.final_status!=='Returned'){
+    await db.prepare("UPDATE eligibility_assessments SET final_status='Returned',confirmed_by=NULL,confirmed_at=NULL,screen_failure_reason=NULL,updated_at=? WHERE id=?").run(now,e.id);
+    await audit(req,p,'RETURN_ELIGIBILITY_FOR_CORRECTION','eligibility',String(e.id),'Returned',reason,String(e.final_status));
+  }
+  if(returnConsent&&c&&['Pending PI Review','Verified'].includes(String(c.verification_status))){
+    await db.prepare("UPDATE consent_records SET verification_status='Returned' WHERE id=?").run(c.id);
+    await audit(req,p,'RETURN_CONSENT_FOR_CORRECTION','consent',String(c.id),'Returned',reason,String(c.verification_status));
+  }
+  await db.prepare("UPDATE participants SET status='Screened',provisional_reviewed_by=NULL,provisional_review_date=NULL,consent_date=CASE WHEN ?=1 THEN NULL ELSE consent_date END,updated_at=? WHERE id=?").run(returnConsent&&c&&['Pending PI Review','Verified'].includes(String(c.verification_status))?1:0,now,p.id);
+}
+screeningRouter.post('/participants/:id/consent/return',requirePermission('edit'),route(async(req,res)=>{
+  if(!hosted()||!['Clinical Research Coordinator','Principal Investigator'].includes(req.authUser!.role)||req.authUser!.can_access_pii!==1)return res.status(403).json({error:'Assigned site staff with restricted identity access required.'});
+  const p=await subject(req),reason=String(req.body?.reason||'').trim();
+  if(!p)return res.status(404).json({error:'Participant not found.'});
+  if(!reason||reason.length>500)return res.status(400).json({error:'Record a correction reason (max 500 characters).'});
+  if(p.participant_id||!['Screened','Eligible'].includes(String(p.status))||String(req.body?.expectedUpdatedAt)!==String(p.updated_at))return res.status(409).json({error:'Only current pre-enrollment consent may be returned. Refresh if the record changed.'});
+  const c=await latestConsent(String(p.id));
+  if(!c||!['Pending PI Review','Verified'].includes(String(c.verification_status)))return res.status(409).json({error:'There is no submitted consent to return.'});
+  await returnProspectiveReview(req,p,reason,true);
+  res.json({status:'Returned'});
+}));
 screeningRouter.post('/participants/:id/consent',requirePermission('create'),route(async(req,res)=>{
   if(!hosted())return res.status(403).json({error:'Hosted staging workflow only.'});
   const db=getDb(),p=await subject(req);
@@ -95,8 +118,15 @@ screeningRouter.post('/participants/:id/eligibility/review',requirePermission('r
   if(!['Eligible','Screen Failure','Returned'].includes(decision)||!reason||reason.length>2000||b.source_reviewed!==true)return res.status(400).json({error:'Record the PI decision, review confirmation, and reason.'});
   const site=await db.prepare('SELECT * FROM sites WHERE id=?').get(p.site_id);
   const parsed=JSON.parse(String(e.criteria_json));
-  if(decision==='Eligible'&&(!allowedSite(site)||!consentOkay(c,site)||b.consent_verified!==true||!checklistMet(parsed.responses)||Number(p.age)<18))
-    return res.status(409).json({error:'Eligibility approval requires active site approval, documented approved consent verified by PI and every criterion meeting the protocol.'});
+  if(decision==='Eligible'){
+    const blockers:string[]=[];
+    if(!allowedSite(site))blockers.push('Site EC approval is missing, inactive or expired');
+    if(!consentOkay(c,site))blockers.push('Submit signed consent evidence using the current approved ICF and EC reference');
+    if(b.consent_verified!==true)blockers.push('PI consent source review confirmation is required');
+    if(Number(p.age)<18)blockers.push('Recorded age does not meet the minimum age criterion');
+    if(!checklistMet(parsed.responses)){const unmet=ELIGIBILITY_CRITERIA.filter(x=>parsed.responses?.[x.key]!==x.expected);blockers.push('Unmet or unknown checklist items: '+unmet.map(x=>x.key).join(', '));}
+    if(blockers.length)return res.status(409).json({error:'Eligibility approval blocked. '+blockers.join('. ')+'. Review the actual source evidence; return the record for correction if needed.'});
+  }
   const now=new Date().toISOString(),actor=req.authUser!;
   await db.prepare('UPDATE eligibility_assessments SET final_status=?,screen_failure_reason=?,confirmed_by=?,confirmed_at=?,updated_at=? WHERE id=?').run(decision,decision==='Screen Failure'?reason:null,actor.id,now,now,e.id);
   if(c){

@@ -6,7 +6,7 @@ import { route } from '../middleware/route.js';
 import { attachAuthUser, requirePermission, AUTH_UUID } from '../middleware/auth.js';
 import { managementRouter,dynamicDefinitions } from './management.js';
 import { normalizeProtocolForm, REPEAT_GROUPS, flattenSavedFields } from '../services/protocolForms.js';
-import { screeningRouter } from './screening.js';
+import { screeningRouter, returnProspectiveReview } from './screening.js';
 import { FORM_FIELDS, normalizeStagingForm, requiredForms } from '../services/edcWorkflow.js';
 import { ELIGIBILITY_CRITERIA, eligibilityMode, allowedSite, validDate, currentDate } from '../services/screeningWorkflow.js';
 import { generateVisitSchedule } from '../services/visitScheduler.js';
@@ -469,7 +469,7 @@ apiRouter.post('/participants', requirePermission('create'), route(async (req: R
   `).run(
     id, b.site_id, screeningId, participantId, b.hospital_id || null, b.initials,
     Number(b.age), b.gender, b.preferred_language || 'English',
-    String(site.pi_name), req.authUser!.full_name, req.authUser!.full_name,
+    String(site.pi_name), hosted&&req.authUser!.role==='Principal Investigator'?(site.coordinators||null):req.authUser!.full_name, req.authUser!.full_name,
     b.screening_date || now.split('T')[0], hosted?null:b.consent_date || null,
     b.implantation_date || null, b.implantation_date || null,
     b.admission_date || null, b.discharge_date || null,
@@ -518,6 +518,50 @@ apiRouter.post('/participants', requirePermission('create'), route(async (req: R
   }));
 
   res.status(201).json({ id, screeningId, participantId, status });
+}));
+
+// Patient corrections use a field allowlist, current revision and the assigned site's RLS.
+apiRouter.post('/participants/:id/details', requirePermission('edit'), route(async (req,res)=>{
+  const actor=req.authUser!,db=getDb(),id=String(req.params.id),b=req.body||{};
+  if(process.env.PMP_MODE!=='edge-staging'||!SINGLE_SITE_ROLES.includes(actor.role)||actor.can_access_pii!==1)return res.status(403).json({error:'Assigned PI/CRC with restricted identity access required.'});
+  const p=await db.prepare('SELECT * FROM participants WHERE id=? FOR UPDATE').get(id);
+  if(!p||!actor.assignedSites.includes(String(p.site_id)))return res.status(404).json({error:'Participant not found.'});
+  const pii=await db.prepare('SELECT * FROM participant_pii WHERE participant_record_id=? FOR UPDATE').get(id);
+  if(!pii)return res.status(409).json({error:'Restricted identity record missing. Contact data management.'});
+  if(String(b.expectedUpdatedAt)!==String(p.updated_at))return res.status(409).json({error:'Patient record changed. Refresh the profile before editing.'});
+  const reason=typeof b.reason==='string'?b.reason.trim():'';
+  if(!reason||reason.length>500)return res.status(400).json({error:'A correction reason (max 500 characters) is required.'});
+  const fields=['full_name','initials','primary_phone','hospital_id','preferred_language','age','gender','screening_date','implantation_date','is_provisional'] as const;
+  const clinical=['age','gender','screening_date','implantation_date','is_provisional'];
+  const preEnrollment=!p.participant_id&&['Screened','Eligible'].includes(String(p.status))&&!await db.prepare('SELECT id FROM visits WHERE participant_record_id=? LIMIT 1').get(id);
+  const old:Record<string,any>={...p,...pii},values:Record<string,any>={};
+  for(const k of fields){
+    if(!Object.hasOwn(b,k))continue;
+    if(k==='age'){if((typeof b[k]!=='number'&&typeof b[k]!=='string')||String(b[k]).trim()===''||!Number.isInteger(Number(b[k]))||Number(b[k])<0||Number(b[k])>130)return res.status(400).json({error:'Enter a valid age (0–130).'});values[k]=Number(b[k]);}
+    else if(k==='is_provisional'){if(typeof b[k]!=='boolean')return res.status(400).json({error:'Invalid provisional status.'});values[k]=b[k]?1:0;}
+    else {if(typeof b[k]!=='string')return res.status(400).json({error:'Invalid value for '+k});const v=b[k].trim(),limit=k==='full_name'?200:k==='initials'?30:k==='hospital_id'?100:k==='primary_phone'?50:60;if(v.length>limit||(!v&&k!=='hospital_id'))return res.status(400).json({error:'Complete valid '+k.replaceAll('_',' ')+'.'});values[k]=k==='hospital_id'?(v||null):v;}
+  }
+  const changes=Object.keys(values).filter(k=>String(values[k]??'')!==String(old[k]??''));
+  if(!changes.length)return res.json({status:'Unchanged'});
+  if(!preEnrollment&&changes.some(k=>clinical.includes(k)))return res.status(409).json({error:'Age, sex, screening and implantation dates and provisional status are locked after enrollment or final screen failure. Use the controlled clinical correction process.'});
+  const next={...old,...values};
+  if(changes.includes('gender')&&!['Male','Female'].includes(String(next.gender)))return res.status(400).json({error:'Select a valid recorded sex.'});
+  if(preEnrollment&&changes.some(k=>['screening_date','implantation_date'].includes(k))&&(!validDate(next.screening_date)||!validDate(next.implantation_date)||next.screening_date>currentDate()||next.implantation_date>next.screening_date))return res.status(400).json({error:'Implantation must be on or before screening, and screening cannot be in the future.'});
+  if(changes.some(k=>['initials','primary_phone','age'].includes(k))){
+    const dup=await db.prepare('SELECT p.id FROM participants p JOIN participant_pii pii ON pii.participant_record_id=p.id WHERE p.site_id=? AND p.id<>? AND (pii.primary_phone=? OR (p.initials=? AND p.age=?)) LIMIT 1').get(p.site_id,id,next.primary_phone,next.initials,Number(next.age));
+    if(dup&&b.confirm_not_duplicate!==true)return res.status(409).json({error:'Potential duplicate in this site. Review the records and confirm that this is a different participant before saving.'});
+  }
+  const material=preEnrollment&&changes.some(k=>k!=='primary_phone');
+  if(material)await returnProspectiveReview(req,p,reason,true);
+  const now=new Date().toISOString(),master=changes.filter(k=>!['full_name','primary_phone'].includes(k)),identity=changes.filter(k=>['full_name','primary_phone'].includes(k));
+  // The SQL column names come exclusively from the server allowlist above.
+  const assignments=master.map(k=>k+'=?'),args=master.map(k=>values[k]);
+  if(changes.includes('implantation_date')){assignments.push('index_pci_date=?');args.push(values.implantation_date);}
+  await db.prepare('UPDATE participants SET '+[...assignments,'updated_at=?'].join(',')+' WHERE id=?').run(...args,now,id);
+  if(identity.length)await db.prepare('UPDATE participant_pii SET '+identity.map(k=>k+'=?').join(',')+',updated_at=? WHERE participant_record_id=?').run(...identity.map(k=>values[k]),now,id);
+  const restricted=['full_name','initials','primary_phone','hospital_id'];
+  for(const k of changes)await logAudit({userId:actor.id,userName:actor.full_name,userRole:actor.role,siteId:String(p.site_id),participantId:id,action:'CORRECT_PATIENT_DETAILS',entityType:'participant',entityId:id,fieldName:k,previousValue:restricted.includes(k)?'[Restricted identity value]':String(old[k]??''),newValue:restricted.includes(k)?'[Restricted identity value changed]':String(values[k]??''),reason});
+  res.json({status:'Saved',reviewRequired:material});
 }));
 
 apiRouter.get('/participants/:id/profile', route(async (req: Request, res: Response) => {

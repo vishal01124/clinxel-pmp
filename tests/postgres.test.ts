@@ -155,7 +155,7 @@ test('isolated PostgreSQL schema, API reads, linked write workflows and rollback
       scoped=true;
       edgeServer = createEdgeApp().listen(0,'127.0.0.1'); await once(edgeServer,'listening');
       const edgeBase = 'http://127.0.0.1:' + (edgeServer.address() as {port:number}).port + '/clinxel-api';
-      const health=await fetch(edgeBase+'/health');assert.equal(health.status,200);const healthBody=await health.json();assert.equal(healthBody.performanceVersion,1);assert.equal(healthBody.clinicalWorkflowVersion,5);assert.equal(healthBody.portalWorkflowVersion,2);assert.equal(healthBody.enterpriseVersion,2);assert.equal(healthBody.platformVersion,1);assert.equal(healthBody.platformWorklistVersion,1);
+      const health=await fetch(edgeBase+'/health');assert.equal(health.status,200);const healthBody=await health.json();assert.equal(healthBody.performanceVersion,1);assert.equal(healthBody.clinicalWorkflowVersion,6);assert.equal(healthBody.portalWorkflowVersion,2);assert.equal(healthBody.enterpriseVersion,2);assert.equal(healthBody.platformVersion,1);assert.equal(healthBody.platformWorklistVersion,1);
       assert.equal((await fetch(edgeBase+'/api/users',{headers:{'x-user-id':'USR-01'}})).status,401);
       assert.equal((await fetch(edgeBase+'/api/users',{headers:{Authorization:'Bearer other-token'}})).status,401);
       assert.equal((await fetch(edgeBase+'/api/users',{headers:{Authorization:'Bearer staging-token',Origin:'https://example.org'}})).status,403);
@@ -366,13 +366,25 @@ test('isolated PostgreSQL schema, API reads, linked write workflows and rollback
       await edgeApi('/access/users/'+created+'/password','sponsor',{newPassword:'temp-password-123',reason:'test',confirm:true},403);
       await edgeApi('/access/users/'+created+'/password','crc',{newPassword:'temp-password-123',reason:'test',confirm:true},403);
       await edgeApi('/access/users/'+'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'+'/password','staging',{newPassword:'temp-password-123',reason:'test',confirm:true},404);
-      const registered=await edgeApi('/participants','created',{site_id:site2.id,initials:'XX',age:56,gender:'Male',full_name:'Test newly registered',primary_phone:'0000011111',screening_date:'2026-01-01',consent_date:'2026-01-01',implantation_date:'2026-01-01'},201);
+      const registered=await edgeApi('/participants','pi',{site_id:site2.id,initials:'XX',age:56,gender:'Male',full_name:'Test newly registered',primary_phone:'0000011111',screening_date:'2026-01-01',consent_date:'2026-01-01',implantation_date:'2026-01-01'},201);
       const subjectPath='/participants/'+registered.id;
       assert.equal(registered.status,'Screened');assert.equal(registered.participantId,null);
       assert.equal((await edgeApi('/dashboard','created')).worklist.some((r:any)=>r.id===registered.id),true);
       assert.equal((await edgeApi('/dashboard','crc')).worklist.some((r:any)=>r.id===registered.id),false);
       assert.equal((await edgeApi('/dashboard','sponsor')).worklist.length,0);
       assert.equal((await edgeApi(subjectPath+'/profile','created')).visits.length,0);
+      const initialPatient=await edgeApi(subjectPath+'/profile','created');
+      const correction={age:57,full_name:'Synthetic corrected subject',primary_phone:'0000011112',reason:'Synthetic source correction',expectedUpdatedAt:initialPatient.participant.updated_at};
+      await edgeApi(subjectPath+'/details','crc',correction,404);
+      await edgeApi(subjectPath+'/details','cra',correction,403);
+      await edgeApi(subjectPath+'/details','created',{...correction,reason:''},400);
+      await edgeApi(subjectPath+'/details','created',correction);
+      const corrected=await edgeApi(subjectPath+'/profile','pi');
+      assert.equal(corrected.participant.age,57);assert.equal(corrected.pii.full_name,'Synthetic corrected subject');
+      assert.ok(corrected.auditTrail.some((a:any)=>a.action==='CORRECT_PATIENT_DETAILS'&&a.field_name==='full_name'&&!String(a.new_value).includes('Synthetic corrected subject')));
+      await edgeApi(subjectPath+'/details','pi',{...correction,age:58},409);
+      await edgeApi(subjectPath+'/details','pi',{primary_phone:'0000011113',reason:'Synthetic contact correction',expectedUpdatedAt:corrected.participant.updated_at});
+
       await edgeApi(subjectPath+'/enroll','created',{enrolment_date:'2026-01-01'},409);
       const responses=Object.fromEntries(ELIGIBILITY_CRITERIA.map(c=>[c.key,c.expected]));
       const legacyPath='/participants/'+participant2.id;
@@ -408,14 +420,30 @@ test('isolated PostgreSQL schema, API reads, linked write workflows and rollback
       const draftProfile=await edgeApi(subjectPath+'/profile','created');
       assert.equal(draftProfile.consents[0].patient_signed,0);
       await edgeApi(subjectPath+'/consent','created',{status:'Submitted'},400);
-      await edgeApi(subjectPath+'/consent','created',{icf_version:'ICF v2.0',pis_version:'PIS v2.0',consent_language:'English',person_obtaining_consent:'Test PI',consent_date:'2026-01-01',consent_time:'10:00',signed_document_ref:'TEST-EVIDENCE',patient_signed:true,discussion_documented:false,questions_opportunity:false,risks_benefits_explained:false},201);
+      const evidence={icf_version:'ICF v2.0',pis_version:'PIS v2.0',consent_language:'English',person_obtaining_consent:'Test PI',consent_date:'2026-01-01',consent_time:'10:00',signed_document_ref:'TEST-EVIDENCE',patient_signed:true,discussion_documented:false,questions_opportunity:false,risks_benefits_explained:false};
+      await edgeApi(subjectPath+'/consent','pi',evidence,201);
+      const submittedConsent=await edgeApi(subjectPath+'/profile','pi');
+      await edgeApi(subjectPath+'/consent/return','created',{reason:'Synthetic date correction',expectedUpdatedAt:submittedConsent.participant.updated_at});
+      assert.equal((await edgeApi(subjectPath+'/profile','pi')).consents[0].verification_status,'Returned');
+      await edgeApi(subjectPath+'/consent','created',evidence,201);
       await edgeApi(subjectPath+'/eligibility','created',{responses});
       await edgeApi(subjectPath+'/eligibility/review','created',{decision:'Eligible',reason:'No',source_reviewed:true,consent_verified:true},403);
       await edgeApi(subjectPath+'/eligibility/review','pi',{decision:'Eligible',reason:'Synthetic review',source_reviewed:true,consent_verified:false},409);
       await edgeApi(subjectPath+'/eligibility/review','pi',{decision:'Eligible',reason:'Synthetic review',source_reviewed:true,consent_verified:true});
       await edgeApi(subjectPath+'/eligibility','pi',{responses},409);
-      const enrolled=await edgeApi(subjectPath+'/enroll','created',{enrolment_date:'2026-01-01'},201);
+      const approvedProfile=await edgeApi(subjectPath+'/profile','pi');
+      await edgeApi(subjectPath+'/details','pi',{age:58,reason:'Synthetic age evidence correction',expectedUpdatedAt:approvedProfile.participant.updated_at});
+      const returned=await edgeApi(subjectPath+'/profile','created');assert.equal(returned.participant.status,'Screened');assert.equal(returned.eligibility.final_status,'Returned');assert.equal(returned.consents[0].verification_status,'Returned');
+      await edgeApi(subjectPath+'/enroll','pi',{enrolment_date:'2026-01-01'},409);
+      await edgeApi(subjectPath+'/consent','pi',evidence,201);
+      await edgeApi(subjectPath+'/eligibility','pi',{responses});
+      await edgeApi(subjectPath+'/eligibility/review','pi',{decision:'Eligible',reason:'Synthetic re-review',source_reviewed:true,consent_verified:true});
+      const enrolled=await edgeApi(subjectPath+'/enroll','pi',{enrolment_date:'2026-01-01'},201);
       assert.equal(enrolled.visitsCreated,8);
+      const afterEnrollment=await edgeApi(subjectPath+'/profile','pi');
+      await edgeApi(subjectPath+'/details','pi',{implantation_date:'2025-12-31',expectedUpdatedAt:afterEnrollment.participant.updated_at,reason:'Protect visit anchor'},409);
+      await edgeApi(subjectPath+'/details','pi',{primary_phone:'0000011114',expectedUpdatedAt:afterEnrollment.participant.updated_at,reason:'Synthetic phone correction'});
+
       const profile=await edgeApi(subjectPath+'/profile','created');assert.equal(profile.visits.length,8);assert.equal(profile.consents[0].verification_status,'Verified');
       await edgeApi(subjectPath+'/enroll','created',{enrolment_date:'2026-01-01'},409);
       const v0=profile.visits.find((v:any)=>v.visit_number==='V0'),v1=profile.visits.find((v:any)=>v.visit_number==='V1');
@@ -552,6 +580,7 @@ test('isolated PostgreSQL schema, API reads, linked write workflows and rollback
       // Simulated locked state in the isolated database: never touch live study data.
       scoped=false;await pg.exec("UPDATE management_records SET status='Locked' WHERE id='study-control'");scoped=true;
       await edgeApi('/visits/'+v0.id+'/ecrf/DEMOGRAPHICS','created',{...baseForm,data:{}},423);
+      await edgeApi(subjectPath+'/details','pi',{primary_phone:'1234',reason:'Test lock enforcement'},423);
       scoped=false;await pg.exec("UPDATE management_records SET status='Open' WHERE id='study-control'");scoped=true;
       const staleLogin=createdLogin;
       await edgeApi('/access/users/'+created+'/password','staging',{newPassword:'temp-password-123',reason:'Test credential reset',confirm:true});

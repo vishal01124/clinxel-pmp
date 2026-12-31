@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { UserPlus, Search, ArrowLeft, AlertTriangle, CheckCircle2, FileText, Lock } from 'lucide-react';
+import { UserPlus, Search, ArrowLeft, AlertTriangle, CheckCircle2, FileText, Lock, Pencil } from 'lucide-react';
 import { apiFetch, isHostedStaging } from '../lib/api';
 import { NavFilter } from '../types';
 import { ScreeningWorkflowPanel } from './ScreeningWorkflowPanel';
@@ -12,6 +12,34 @@ const PROFILE_TABS = [
   'PI Signatures', 'Audit Trail', 'Study Exit',
 ] as const;
 
+function PatientDetailsEditor({profile,onSaved,onCancel,onConsent}:{profile:Record<string,any>;onSaved:(review:boolean)=>void;onCancel:()=>void;onConsent:()=>void}){
+ const p=profile.participant,pii=profile.pii||{},clinical=!p.participant_id&&['Screened','Eligible'].includes(p.status)&&!profile.visits?.length;
+ const [values,setValues]=useState({full_name:String(pii.full_name||''),initials:String(p.initials||''),hospital_id:String(p.hospital_id||''),primary_phone:String(pii.primary_phone||''),preferred_language:String(p.preferred_language||''),age:String(p.age??''),gender:String(p.gender||''),screening_date:String(p.screening_date||'').slice(0,10),implantation_date:String(p.implantation_date||'').slice(0,10),is_provisional:Number(p.is_provisional)===1});
+ const [reason,setReason]=useState(''),[duplicate,setDuplicate]=useState(false),[saving,setSaving]=useState(false),[error,setError]=useState('');
+ const input='w-full mt-1 border border-slate-300 rounded-lg px-3 py-2 disabled:bg-slate-100';
+ async function save(e:React.FormEvent){e.preventDefault();setSaving(true);setError('');try{
+   const {age,gender,screening_date,implantation_date,is_provisional,...identity}=values;
+   const result=await apiFetch<{reviewRequired?:boolean}>('/api/participants/'+p.id+'/details',{method:'POST',body:JSON.stringify({...identity,...(clinical?{age,gender,screening_date,implantation_date,is_provisional}:{}),reason,expectedUpdatedAt:p.updated_at,confirm_not_duplicate:duplicate})});
+   onSaved(!!result.reviewRequired);
+ }catch(e){setError((e as Error).message)}finally{setSaving(false)}}
+ return <form onSubmit={save} className="bg-white border border-teal-200 rounded-xl shadow-sm p-5 space-y-4 text-sm">
+  <div className="flex items-center justify-between"><h3 className="font-bold text-navy-900 text-lg">Edit patient details</h3><button type="button" className="text-sm text-slate-600" onClick={onCancel} disabled={saving}>Cancel</button></div>
+  <p className="text-xs text-slate-600">{clinical?'Corrections to identity, clinical information or study dates return prior eligibility and submitted consent for review.':'Clinical eligibility fields and schedule anchor are protected after enrollment/final screen failure. Identity and contact details can be corrected with a reason.'}</p>
+  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+    {([['full_name','Full name',200],['initials','Initials',30],['hospital_id','Hospital ID',100],['primary_phone','Phone',50],['preferred_language','Preferred language',60]] as const).map(([key,label,max])=><label key={key} className="font-medium">{label}<input className={input} required={key!=='hospital_id'} maxLength={max} value={values[key]} onChange={e=>setValues({...values,[key]:e.target.value})}/></label>)}
+    <label className="font-medium">Age<input type="number" min={0} max={130} required={clinical} disabled={!clinical} className={input} value={values.age} onChange={e=>setValues({...values,age:e.target.value})}/></label>
+    <label className="font-medium">Sex<select disabled={!clinical} className={input} required={clinical} value={values.gender} onChange={e=>setValues({...values,gender:e.target.value})}><option value="">Select</option><option>Male</option><option>Female</option></select></label>
+    {([['screening_date','Screening date'],['implantation_date','Index implantation date']] as const).map(([key,label])=><label key={key} className="font-medium">{label}<input type="date" disabled={!clinical} required={clinical} className={input} value={values[key]} onChange={e=>setValues({...values,[key]:e.target.value})}/></label>)}
+    <label className="font-medium">Consent date <input type="date" disabled className={input} value={String(p.consent_date||'').slice(0,10)}/>{clinical&&<button type="button" onClick={onConsent} className="text-xs text-teal-700 underline mt-1">Correct consent evidence</button>}</label>
+    <label className="flex gap-2 items-center"><input type="checkbox" disabled={!clinical} checked={values.is_provisional} onChange={e=>setValues({...values,is_provisional:e.target.checked})}/> Provisional pathway</label>
+  </div>
+  <label className="block font-medium">Correction reason<textarea rows={2} required maxLength={500} className={input} value={reason} onChange={e=>setReason(e.target.value)} placeholder="Describe the verified correction without entering patient identifiers"/></label>
+  {error.includes('Potential duplicate')&&<label className="flex gap-2 items-center text-xs"><input type="checkbox" checked={duplicate} onChange={e=>setDuplicate(e.target.checked)}/> I checked the source records and confirmed this is a different participant.</label>}
+  {error&&<p role="alert" className="bg-rose-50 rounded-lg p-3 text-rose-800">{error}</p>}
+  <div className="flex justify-end gap-2"><button type="button" disabled={saving} onClick={onCancel} className="border rounded-lg px-4 py-2">Cancel</button><button type="submit" disabled={saving} className="bg-teal-600 text-white font-semibold rounded-lg px-4 py-2 disabled:opacity-50">{saving?'Saving…':'Save patient details'}</button></div>
+ </form>;
+}
+
 export const PatientsPage: React.FC<{ initialFilter?: NavFilter; canEdit?: boolean;canEnterEdc?:boolean;canReview?:boolean }> = ({ initialFilter,canEdit=true,canEnterEdc=canEdit,canReview=false }) => {
   const [patients, setPatients] = useState<Array<Record<string, unknown>>>([]);
   const [sites, setSites] = useState<Array<Record<string, unknown>>>([]);
@@ -23,6 +51,7 @@ export const PatientsPage: React.FC<{ initialFilter?: NavFilter; canEdit?: boole
   const [profile, setProfile] = useState<Record<string, any> | null>(null);
   const [activeTab, setActiveTab] = useState<string>(initialFilter?.tab||'Overview');
   const [showRegister, setShowRegister] = useState(false);
+  const [editingId,setEditingId]=useState<string|null>(null),[editMessage,setEditMessage]=useState('');
   const [openVisitId, setOpenVisitId] = useState<string | null>(null);
   const [openForm,setOpenForm]=useState<string|undefined>();
   const [regForm, setRegForm] = useState({
@@ -150,7 +179,7 @@ export const PatientsPage: React.FC<{ initialFilter?: NavFilter; canEdit?: boole
         <button
           onClick={() => {
             setSelectedId(null);
-            setProfile(null);
+            setProfile(null);setEditingId(null);setEditMessage('');
           }}
           className="inline-flex items-center gap-1.5 text-xs font-semibold text-teal-700 hover:text-teal-800"
         >
@@ -183,8 +212,11 @@ export const PatientsPage: React.FC<{ initialFilter?: NavFilter; canEdit?: boole
           <div className="text-xs text-right text-slate-500">
             <div>PI: <span className="font-semibold text-slate-800">{p.assigned_pi}</span></div>
             <div>CRC: <span className="font-semibold text-slate-800">{p.assigned_crc}</span></div>
+            {isHostedStaging&&canEdit&&pii.full_name&&pii.full_name!=='[RESTRICTED - PII]'&&<button type="button" onClick={()=>{setEditingId(p.id);setEditMessage('');}} className="inline-flex gap-1 items-center border border-teal-300 rounded-lg px-3 py-2 text-teal-800 font-semibold mt-2"><Pencil className="w-4 h-4"/> Edit Patient Details</button>}
           </div>
         </div>
+        {editMessage&&<div role="status" className="bg-emerald-50 rounded-lg p-3 text-sm text-emerald-800">{editMessage}</div>}
+        {editingId===p.id&&<PatientDetailsEditor key={p.id} profile={profile} onCancel={()=>setEditingId(null)} onConsent={()=>{setEditingId(null);setActiveTab('Consent')}} onSaved={review=>{setEditingId(null);setEditMessage(review?'Patient details saved. Review consent and resubmit the eligibility checklist before enrollment.':'Patient details saved.');if(review)setActiveTab('Screening');loadProfile(p.id);loadList();}}/>}
 
         {/* 22-Tab Navigation */}
         <div className="bg-white rounded-xl border border-slate-200 p-2 shadow-sm flex gap-1 overflow-x-auto">

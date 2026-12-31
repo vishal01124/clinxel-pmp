@@ -55,7 +55,7 @@ export function App({onSignOut,onChangePassword,initialSession}: {onSignOut?: ()
   };
 
   if(isHostedStaging&&!currentUser) return <main className="p-8"><p>{error||'Loading authorized workspace…'}</p>{error&&<button onClick={onSignOut} className="mt-3 text-teal-700 underline">Sign out</button>}</main>;
-  const role=currentUser?.role||'', canEdit=!isHostedStaging||role==='Clinical Research Coordinator', canEnterEdc=canEdit||role==='Principal Investigator', canManage=!isHostedStaging||['System Administrator','CRO Project Manager'].includes(role), canQuery=!isHostedStaging||['Clinical Research Associate','Data Manager'].includes(role);
+  const role=currentUser?.role||'', canEdit=!isHostedStaging||['Clinical Research Coordinator','Principal Investigator'].includes(role), canEnterEdc=canEdit||role==='Principal Investigator', canManage=!isHostedStaging||['System Administrator','CRO Project Manager'].includes(role), canQuery=!isHostedStaging||['Clinical Research Associate','Data Manager'].includes(role);
   return (
     <Layout
       activeSection={section}
