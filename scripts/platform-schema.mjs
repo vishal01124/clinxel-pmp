@@ -37,11 +37,17 @@ export function buildPlatformSql({test=false}={}){
  CREATE INDEX IF NOT EXISTS platform_queries_study_site ON ${s}.queries(study_id,site_id);
  CREATE INDEX IF NOT EXISTS platform_operations_study_site ON ${s}.operations(study_id,site_id);
  CREATE INDEX IF NOT EXISTS platform_audit_study ON ${s}.audit(study_id,created_at);
+ CREATE INDEX IF NOT EXISTS platform_subjects_queue ON ${s}.subjects(study_id,site_id,status,created_at DESC,id);
+ CREATE INDEX IF NOT EXISTS platform_entries_subject ON ${s}.entries(study_id,subject_id,form_id);
+ CREATE INDEX IF NOT EXISTS platform_queries_queue ON ${s}.queries(study_id,site_id,status,updated_at DESC,id);
+ CREATE INDEX IF NOT EXISTS platform_ops_queue ON ${s}.operations(study_id,kind,status,updated_at DESC,id);
  `;
  for(const f of ['operator()','company_admin(text)','company_member(text)','has_study(text)','study_admin(text)','study_visible(text)','sponsor_view(text)','site_role(text,text,text[])','site_visible(text,text)','platform_version()'])sql+=`REVOKE ALL ON FUNCTION ${s}.${f} FROM PUBLIC${test?'':', anon, authenticated'}; GRANT EXECUTE ON FUNCTION ${s}.${f} TO ${r};\n`;
  const subjectRead=`(${s}.sponsor_view(study_id) OR ${role('study_id','site_id',[...clinical,'QA','PM'])})`;
- const edit=`(${role('study_id','site_id',editors)})`, monitor=`(${role('study_id','site_id',monitors)})`;
- const opsRead=`((${s}.sponsor_view(study_id)) OR (site_id IS NOT NULL AND ${role('study_id','site_id',staff)}) OR (site_id IS NULL AND ${role('study_id','NULL',['PM','QA','DM'])} AND created_by=${actor}))`;
+ const nonSponsor=`NOT ${s}.sponsor_view(study_id)`;
+ const edit=`(${nonSponsor} AND ${role('study_id','site_id',editors)})`, monitor=`(${nonSponsor} AND ${role('study_id','site_id',monitors)})`;
+ const rawClinical=`(${nonSponsor} AND ${role('study_id','site_id',[...clinical,'QA'])})`;
+ const opsRead=`((${s}.sponsor_view(study_id)) OR (site_id IS NOT NULL AND ${role('study_id','site_id',staff)} AND (kind NOT IN ('budget','invoice') OR ${role('study_id','site_id',['Finance','PM'])})) OR (site_id IS NULL AND ${role('study_id','NULL',['PM','QA','DM'])} AND created_by=${actor} AND kind NOT IN ('budget','invoice')))`;
  const policies={
   companies:{select:`(${op} OR ${s}.company_member(id) OR (owner_sponsor_id IS NOT NULL AND ${s}.company_member(owner_sponsor_id)))`,insert:`(created_by=${actor} AND ((${op}) OR (kind='CRO' AND ${ca('owner_sponsor_id')})))`},
   company_users:{select:`(${op} OR user_id=${actor} OR created_by=${actor})`,insert:`(created_by=${actor} AND (${op} OR ${ca('company_id')}))`,update:`(${op} OR (${ca('company_id')} AND user_id<>${actor}))`},
@@ -50,10 +56,10 @@ export function buildPlatformSql({test=false}={}){
   study_users:{select:`(${op} OR user_id=${actor} OR created_by=${actor} OR ${ca('sponsor_id')})`,insert:`(created_by=${actor} AND ${sa('study_id')})`,update:sa('study_id')},
   forms:{select:`(${s}.sponsor_view(study_id) OR (${s}.has_study(study_id) AND (status='Published' OR ${role('study_id','NULL',['QA','DM','PM'])})))`,insert:`(created_by=${actor} AND (${sa('study_id')} OR ${role('study_id','NULL',['DM','PM'])}))`,update:`(${sa('study_id')} OR ${role('study_id','NULL',['QA'])})`},
   subjects:{select:subjectRead,insert:`(created_by=${actor} AND ${edit})`,update:`(${edit} OR ${monitor})`},
-  entries:{select:role('study_id','site_id',[...clinical,'QA']),insert:`(created_by=${actor} AND ${edit})`,update:`(${edit} OR ${monitor})`},
-  entry_versions:{select:role('study_id','site_id',[...clinical,'QA']),insert:`(actor_id=${actor} AND ${edit})`},
-  queries:{select:role('study_id','site_id',[...clinical,'QA']),insert:`(created_by=${actor} AND ${monitor})`,update:`(${edit} OR ${monitor})`},
-  operations:{select:opsRead,insert:`(created_by=${actor} AND (${sa('study_id')} OR (site_id IS NOT NULL AND ${role('study_id','site_id',staff)})))`,update:`(${sa('study_id')} OR (site_id IS NOT NULL AND ${role('study_id','site_id',staff)}))`},
+  entries:{select:rawClinical,insert:`(created_by=${actor} AND ${edit})`,update:`(${edit} OR ${monitor})`},
+  entry_versions:{select:rawClinical,insert:`(actor_id=${actor} AND ${edit})`},
+  queries:{select:rawClinical,insert:`(created_by=${actor} AND ${monitor})`,update:`(${edit} OR ${monitor})`},
+  operations:{select:opsRead,insert:`(created_by=${actor} AND (${sa('study_id')} OR (site_id IS NOT NULL AND ${role('study_id','site_id',staff)} AND (kind NOT IN ('budget','invoice') OR ${role('study_id','site_id',['Finance','PM'])}))))`,update:`(${sa('study_id')} OR (site_id IS NOT NULL AND ${role('study_id','site_id',staff)} AND (kind NOT IN ('budget','invoice') OR ${role('study_id','site_id',['Finance','PM'])})))`},
   audit:{select:`(${s}.sponsor_view(study_id) OR (site_id IS NOT NULL AND ${site('study_id','site_id')}) OR actor_id=${actor})`,insert:`(actor_id=${actor} AND (${sa('study_id')} OR (site_id IS NOT NULL AND ${site('study_id','site_id')}) OR ${s}.has_study(study_id)))`}
  };
  for(const [table,rules] of Object.entries(policies)){
