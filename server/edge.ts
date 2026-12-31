@@ -1,6 +1,7 @@
 // Supabase Edge-only entry, bundled by CI. Local Node demo remains unchanged.
 import { Buffer } from 'node:buffer';
 import express from 'express';
+import {platformRouter} from './routes/platform.js';
 import { apiRouter } from './routes/api.js';
 import { CLINXEL_PROJECT_REF, getDb, initializeDatabase } from './db/connection.js';
 
@@ -28,9 +29,9 @@ export function createEdgeApp() {
   });
   app.get('/health', async (_req, res) => {
     try {
-      const health=await getDb().prepare('SELECT (SELECT count(*)::integer FROM study_config) AS n, clinxel_pmp.clinxel_workspace_version() AS version, clinxel_pmp.clinxel_management_version() AS management, clinxel_pmp.clinxel_enterprise_version() AS enterprise').get();
-      if(health?.version!==1||health?.management!==3||health?.enterprise!==2)throw new Error('Workspace migration required');
-      res.json({status:'ok', mode:'staging-only', project:CLINXEL_PROJECT_REF, workspaceAccessVersion:1, clinicalWorkflowVersion:5, managementWorkflowVersion:3, performanceVersion:1, portalWorkflowVersion:2, enterpriseVersion:2});
+      const health=await getDb().prepare('SELECT (SELECT count(*)::integer FROM study_config) AS n, clinxel_pmp.clinxel_workspace_version() AS version, clinxel_pmp.clinxel_management_version() AS management, clinxel_pmp.clinxel_enterprise_version() AS enterprise, clinxel_platform.platform_version() AS platform').get();
+      if(health?.version!==1||health?.management!==3||health?.enterprise!==2||health?.platform!==1)throw new Error('Workspace migration required');
+      res.json({status:'ok', mode:'staging-only', project:CLINXEL_PROJECT_REF, workspaceAccessVersion:1, clinicalWorkflowVersion:5, managementWorkflowVersion:3, performanceVersion:1, portalWorkflowVersion:2, enterpriseVersion:2,platformVersion:1});
     } catch { res.status(503).json({status:'unavailable'}); }
   });
   app.get('/config', (_req,res) => {
@@ -45,6 +46,7 @@ export function createEdgeApp() {
       operatorConfigured: Boolean(process.env.CLINXEL_STAGING_OPERATOR_ID), mode:'staging-only'});
   });
   app.use(express.json({limit:'512kb'}));
+  app.use('/platform', platformRouter);
   app.use('/api', apiRouter);
   app.use((_req,res) => {res.status(404).json({error:'Not found'});});
   app.use((_error: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {

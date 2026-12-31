@@ -2,9 +2,9 @@ import React,{useState} from 'react';
 import {KeyRound,ShieldCheck} from 'lucide-react';
 import {apiFetch} from '../lib/api';
 const field='mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-3 text-sm focus:outline-none focus:ring-2 focus:ring-teal-600/30';
-export function PasswordForm({temporary=false,onSaved,onCancel}:{temporary?:boolean;onSaved:()=>void;onCancel:()=>void}){
+export function PasswordForm({temporary=false,endpoint='/api/auth/password',onSaved,onCancel}:{temporary?:boolean;endpoint?:string;onSaved:()=>void;onCancel:()=>void}){
  const [current,setCurrent]=useState(''),[password,setPassword]=useState(''),[confirm,setConfirm]=useState(''),[busy,setBusy]=useState(false),[error,setError]=useState('');
- async function save(e:React.FormEvent){e.preventDefault();setError('');if(password!==confirm){setError('New passwords do not match.');return;}setBusy(true);try{await apiFetch('/api/auth/password',{method:'POST',body:JSON.stringify({currentPassword:current,newPassword:password})});onSaved();}catch(e){setError((e as Error).message);}finally{setBusy(false);setCurrent('');setPassword('');setConfirm('');}}
+ async function save(e:React.FormEvent){e.preventDefault();setError('');if(password!==confirm){setError('New passwords do not match.');return;}setBusy(true);try{await apiFetch(endpoint,{method:'POST',body:JSON.stringify({currentPassword:current,newPassword:password})});onSaved();}catch(e){setError((e as Error).message);}finally{setBusy(false);setCurrent('');setPassword('');setConfirm('');}}
  return <section className="w-full max-w-md bg-white border border-slate-200 shadow-xl rounded-2xl p-6 sm:p-8 space-y-5">
  <div className="w-12 h-12 rounded-xl bg-teal-50 text-teal-700 flex items-center justify-center"><KeyRound size={24}/></div>
  <div><h2 className="text-xl font-bold text-slate-900">{temporary?'Set your personal password':'Change password'}</h2><p className="text-sm text-slate-500 mt-1">{temporary?'Your sponsor issued a temporary password. Set a private password before accessing the study.':'Verify your current password, then choose a new one.'}</p></div>

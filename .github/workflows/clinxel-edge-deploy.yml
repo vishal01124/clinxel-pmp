@@ -6,6 +6,8 @@ on:
       - 'server/**'
       - 'scripts/workspace-scope.mjs'
       - 'scripts/management-schema.mjs'
+      - 'scripts/platform-schema.mjs'
+      - 'scripts/enterprise-schema.mjs'
       - 'scripts/apply-workspace-access.mjs'
       - 'supabase/functions/clinxel-api/**'
       - '.github/workflows/clinxel-edge-deploy.yml'
@@ -98,12 +100,12 @@ jobs:
       - name: Verify live backend and reject anonymous access
         run: |
           url="https://evtbgljzklntydjgwqtc.supabase.co/functions/v1/clinxel-api"
-          curl --fail --silent --show-error --retry 5 --retry-all-errors "$url/health" | jq -e '.status == "ok" and .project == "evtbgljzklntydjgwqtc" and .mode == "staging-only" and .workspaceAccessVersion == 1 and .clinicalWorkflowVersion == 5 and .managementWorkflowVersion == 3 and .performanceVersion == 1 and .portalWorkflowVersion == 2 and .enterpriseVersion == 2'
+          curl --fail --silent --show-error --retry 5 --retry-all-errors "$url/health" | jq -e '.status == "ok" and .project == "evtbgljzklntydjgwqtc" and .mode == "staging-only" and .workspaceAccessVersion == 1 and .clinicalWorkflowVersion == 5 and .managementWorkflowVersion == 3 and .performanceVersion == 1 and .portalWorkflowVersion == 2 and .enterpriseVersion == 2 and .platformVersion == 1'
           curl --fail --silent --show-error "$url/config" | jq -e '.projectUrl == "https://evtbgljzklntydjgwqtc.supabase.co" and .operatorConfigured == true and .mode == "staging-only"' >/dev/null
           code=$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' "$url/api/dashboard" -H 'x-user-id: USR-01')
           test "$code" = "401"
           curl --fail --silent --show-error --max-time 30 -o "$RUNNER_TEMP/clinxel-health.json" -w 'London health request: %{time_total}s\n' "$url/health?forceFunctionRegion=eu-west-2"
-          jq -e '.status == "ok" and .performanceVersion == 1 and .portalWorkflowVersion == 2 and .enterpriseVersion == 2' "$RUNNER_TEMP/clinxel-health.json" >/dev/null
+          jq -e '.status == "ok" and .performanceVersion == 1 and .portalWorkflowVersion == 2 and .enterpriseVersion == 2 and .platformVersion == 1' "$RUNNER_TEMP/clinxel-health.json" >/dev/null
           rm -f "$RUNNER_TEMP/clinxel-health.json"
           echo 'Live CLINXEL Edge database connection verified; anonymous and spoofed-user access denied.'
       - name: Clean up temporary credentials

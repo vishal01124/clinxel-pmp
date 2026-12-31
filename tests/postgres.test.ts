@@ -10,6 +10,7 @@ import { initSchema } from '../server/db/schema.js';
 import { ELIGIBILITY_CRITERIA } from '../server/services/screeningWorkflow.js';
 import { PROTOCOL_FORMS, normalizeDefinition } from '../server/services/protocolForms.js';
 import { normalizeStagingForm, requiredForms } from '../server/services/edcWorkflow.js';
+import {buildPlatformSql} from '../scripts/platform-schema.mjs';
 import { buildEnterpriseSql } from '../scripts/enterprise-schema.mjs';
 import { buildManagementSql } from '../scripts/management-schema.mjs';
 import { buildWorkspaceScopeSql } from '../scripts/workspace-scope.mjs';
@@ -125,6 +126,7 @@ test('isolated PostgreSQL schema, API reads, linked write workflows and rollback
       if(String(input).endsWith('/auth/v1/admin/users')&&init?.method==='POST'){
         const b=JSON.parse(String(init.body));authMetadata[created]=b.app_metadata;authPasswords[created]=b.password;return Response.json({id:created,email:b.email,email_confirmed_at:'2026-01-01',app_metadata:b.app_metadata});
       }
+      if(String(input).includes('/auth/v1/admin/users/')&&init?.method==='GET'){const id=String(input).split('/').pop()!;return Response.json({id,email:id+'@example.invalid',email_confirmed_at:'2026-01-01'});}
       if(String(input).includes('/auth/v1/admin/users/')&&init?.method==='PUT'){
         const id=String(input).split('/').pop()!,b=JSON.parse(String(init.body));
         assert.ok([created,finance].includes(id));assert.equal(new Headers(init.headers).get('authorization'),'Bearer test-only-key');
@@ -149,10 +151,11 @@ test('isolated PostgreSQL schema, API reads, linked write workflows and rollback
       await pg.exec(buildWorkspaceScopeSql());
       await pg.exec(buildManagementSql({test:true}));
       await pg.exec(buildEnterpriseSql({test:true}));
+      await pg.exec(buildPlatformSql({test:true}));
       scoped=true;
       edgeServer = createEdgeApp().listen(0,'127.0.0.1'); await once(edgeServer,'listening');
       const edgeBase = 'http://127.0.0.1:' + (edgeServer.address() as {port:number}).port + '/clinxel-api';
-      const health=await fetch(edgeBase+'/health');assert.equal(health.status,200);const healthBody=await health.json();assert.equal(healthBody.performanceVersion,1);assert.equal(healthBody.clinicalWorkflowVersion,5);assert.equal(healthBody.portalWorkflowVersion,2);assert.equal(healthBody.enterpriseVersion,2);
+      const health=await fetch(edgeBase+'/health');assert.equal(health.status,200);const healthBody=await health.json();assert.equal(healthBody.performanceVersion,1);assert.equal(healthBody.clinicalWorkflowVersion,5);assert.equal(healthBody.portalWorkflowVersion,2);assert.equal(healthBody.enterpriseVersion,2);assert.equal(healthBody.platformVersion,1);
       assert.equal((await fetch(edgeBase+'/api/users',{headers:{'x-user-id':'USR-01'}})).status,401);
       assert.equal((await fetch(edgeBase+'/api/users',{headers:{Authorization:'Bearer other-token'}})).status,401);
       assert.equal((await fetch(edgeBase+'/api/users',{headers:{Authorization:'Bearer staging-token',Origin:'https://example.org'}})).status,403);
@@ -165,6 +168,63 @@ test('isolated PostgreSQL schema, API reads, linked write workflows and rollback
         const resolved=token==='created'?createdLogin:token;const r=await fetch(edgeBase+'/api'+path,{method:body?'POST':'GET',headers:{Authorization:'Bearer '+(resolved.startsWith('jwt:')?resolved.slice(4):resolved+'-token'),'Content-Type':'application/json','x-user-id':operator},...(body?{body:JSON.stringify(body)}:{})});const b=await r.json();assert.equal(r.status,expected,path+' '+JSON.stringify(b));return b;
       };
 
+
+      // New platform: independent sponsor and study scope, published CRF and EDC lifecycle.
+      const platform=async(path:string,token:string,body?:any,expected=200)=>{
+        const r=await fetch(edgeBase+'/platform'+path,{method:body?'POST':'GET',headers:{Authorization:'Bearer '+token+'-token','Content-Type':'application/json'},...(body?{body:JSON.stringify(body)}:{})});
+        const b=await r.json();assert.equal(r.status,expected,'platform '+path+' '+JSON.stringify(b));return b;
+      };
+      const auth=(uid:string,name:string)=>({auth_uid:uid,email:uid+'@example.invalid',full_name:name});
+      const c1=await platform('/companies','staging',{kind:'Sponsor',code:'TEST-SPONSOR-A',name:'Synthetic sponsor A'});
+      const c2=await platform('/companies','staging',{kind:'Sponsor',code:'TEST-SPONSOR-B',name:'Synthetic sponsor B'});
+      await platform('/companies/'+c1.id+'/members','staging',{...auth(sponsor,'Sponsor A'),role:'Sponsor Admin'});
+      await platform('/companies/'+c2.id+'/members','staging',{...auth(finance,'Sponsor B'),role:'Sponsor Admin'});
+      const cro1=await platform('/companies','sponsor',{kind:'CRO',owner_sponsor_id:c1.id,code:'CRO-A',name:'Synthetic CRO A'});
+      const definition={code:'TEST-001',title:'Synthetic study',protocol_version:'1.0',protocol_reference:'Test protocol',target:10};
+      const st1=await platform('/studies','sponsor',{...definition,sponsor_id:c1.id});
+      const st2=await platform('/studies','finance',{...definition,sponsor_id:c2.id});
+      const p1='/studies/'+st1.id,p2='/studies/'+st2.id;
+      const siteA=await platform(p1+'/sites','sponsor',{code:'0001',hospital:'Synthetic test facility',pi_name:'Test PI',ec_reference:'TEST-EC',status:'Active',target:10,cro_id:cro1.id});
+      const siteB=await platform(p2+'/sites','finance',{code:'0001',hospital:'Synthetic test facility B',pi_name:'Test PI B',ec_reference:'TEST-EC-B',status:'Active',target:10});
+      for(const [uid,role] of [[crc,'CRC'],[pi,'PI'],[cra,'CRA'],[dm,'DM'],[qa,'QA']])await platform(p1+'/members','sponsor',{...auth(uid,role),role,site_id:siteA.id,valid_to:'2099-12-31'});
+      assert.deepEqual((await platform('/portfolio','finance')).studies.map((r:any)=>r.id),[st2.id]);
+      await platform(p1,'finance',undefined,404);
+      await platform(p2,'crc',undefined,404);
+      await platform(p1+'/subjects','crc',{site_id:siteB.id,code:'TEST'},423); // draft study
+      const form=await platform(p1+'/forms','dm',{code:'TESTFORM',visit_code:'V0',title:'Test baseline',source_ref:'Test §1',fields:[{key:'test_value',label:'Test value',type:'number',required:true}]});
+      await platform(p1+'/control','sponsor',{action:'Activate',reason:'Test'},409);
+      await platform(p1+'/forms/'+form.id+'/review','qa',{action:'Review',reason:'QA test'});
+      await platform(p1+'/forms/'+form.id+'/review','sponsor',{action:'Publish',reason:'Publication test'});
+      await platform(p1+'/control','sponsor',{action:'Activate',reason:'Synthetic readiness'});
+      await platform(p1+'/subjects','crc',{site_id:siteB.id,code:'TEST'},403);
+      const subject=await platform(p1+'/subjects','crc',{site_id:siteA.id,code:'SUB-001'});
+      await platform(p1+'/subjects/'+subject.id+'/status','crc',{status:'Enrolled',consent_ref:'SYNTHETIC',reason:'Test'},403);
+      await platform(p1+'/subjects/'+subject.id+'/status','pi',{status:'Enrolled',consent_ref:'SYNTHETIC',reason:'Test'});
+      const draft=await platform(p1+'/entries','crc',{subject_id:subject.id,form_id:form.id,data:{},status:'Draft',expectedRevision:0});
+      await platform(p1+'/entries','crc',{subject_id:subject.id,form_id:form.id,data:{},status:'Submitted',expectedRevision:1},400);
+      await platform(p1+'/entries','crc',{subject_id:subject.id,form_id:form.id,data:{test_value:42},status:'Submitted',expectedRevision:0},409);
+      const submitted=await platform(p1+'/entries','crc',{subject_id:subject.id,form_id:form.id,data:{test_value:42},status:'Submitted',expectedRevision:draft.revision});
+      await platform(p1+'/entries/'+submitted.id,'sponsor',undefined,404);
+      await platform(p1+'/entries/'+submitted.id,'finance',undefined,404);
+      const query=await platform(p1+'/queries','cra',{entry_id:submitted.id,field_key:'test_value',description:'Check source value'});
+      await platform(p1+'/queries/'+query.id,'crc',{action:'Respond',message:'Synthetic source confirmed'});
+      await platform(p1+'/queries/'+query.id,'cra',{action:'Close',message:'Test verified'});
+      await platform(p1+'/entries/'+submitted.id+'/attest','pi',{action:'Attest',reason:'Test review',password:'synthetic-pi-password',confirm:true,expectedRevision:submitted.revision});
+      const attested=await platform(p1+'/entries/'+submitted.id,'cra');
+      assert.deepEqual(attested.history.map((r:any)=>r.revision),[3,2,1]);
+      assert.equal(attested.history[1].data.test_value,42);
+      await platform(p1+'/entries/'+submitted.id+'/sdv','cra',{field:'test_value',status:'Verified',reason:'Test source',expectedRevision:attested.revision});
+      await platform(p1+'/subjects/'+subject.id+'/status','pi',{status:'Completed',reason:'Test completion'});
+      const doc=await platform(p1+'/operations','qa',{kind:'etmf',site_id:siteA.id,title:'Synthetic document',reference:'TEST-DOC',details:'Test only',file_name:'test.pdf',file_base64:Buffer.from('%PDF-1.4 synthetic test').toString('base64')});
+      await platform(p1+'/operations/'+doc.id+'/file','finance',undefined,404);
+      assert.equal((await platform(p1+'/operations/'+doc.id+'/file','qa')).filename,'test.pdf');
+      const validation=await platform(p1+'/operations','qa',{kind:'validation',site_id:siteA.id,title:'Synthetic test',reference:'TEST',details:'Test only'});
+      await platform(p1+'/operations/'+validation.id,'qa',{action:'Submit',revision:1,reason:'Test'});
+      await platform(p1+'/operations/'+validation.id,'sponsor',{action:'Approve',revision:2,reason:'Test'});
+      await platform(p1+'/control','sponsor',{action:'Lock',reason:'Test lock'});
+      await platform(p1+'/entries','crc',{subject_id:subject.id,form_id:form.id,data:{test_value:43},status:'Submitted',expectedRevision:attested.revision,reason:'Test denied'},423);
+      assert.equal((await platform(p1,'sponsor')).stats.verified,1);
+      assert.equal((await platform(p1,'sponsor')).subjects.length,0);
       assert.equal((await edgeApi('/sites','dm')).length,0,'Ungrouped central staff must never inherit study-wide data');
       const mainCro=await edgeApi('/access/cros','staging',{code:'MAIN-TEST',name:'Synthetic main CRO'},201);
       await edgeApi('/access/cros/'+mainCro.id+'/sites','staging',{siteIds:[site.id,site2.id],reason:'Synthetic full study delegation'});
@@ -466,6 +526,7 @@ test('isolated PostgreSQL schema, API reads, linked write workflows and rollback
       await pg.exec(buildWorkspaceScopeSql());
       await pg.exec(buildManagementSql({test:true}));
       await pg.exec(buildEnterpriseSql({test:true}));
+      await pg.exec(buildPlatformSql({test:true}));
       scoped=true;
 
       assert.equal((await edgeApi('/sites','dm')).length,0);

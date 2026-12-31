@@ -5,12 +5,14 @@ import {portalForRole, type Portal} from './lib/workspace';
 import {PasswordForm} from './components/PasswordForm';
 import { CLINXEL_PROJECT_URL, setAccessToken, edgeUrl } from './lib/api';
 const App=lazy(()=>import('./App'));
+const Platform=lazy(()=>import('./pages/PlatformWorkspace'));
 type PublicConfig = { projectUrl: string; publishableKey: string; operatorConfigured: boolean };
-type Session={users:UserAccount[];currentUser:UserAccount};
+type Session={users:UserAccount[];currentUser:UserAccount;portals?:string[];operator?:boolean;memberships?:any[];grants?:any[]};
 const portals=[{id:'site' as const,name:'Site',roles:'PI · CRC',desc:'Patient screening, EDC, follow-ups and site-level clinical review.',icon:Hospital,style:'bg-teal-50 text-teal-700'},
  {id:'cro' as const,name:'CRO',roles:'CRA · Project team',desc:'Monitoring, data management, quality, safety and study operations.',icon:BriefcaseBusiness,style:'bg-sky-50 text-sky-700'},
  {id:'sponsor' as const,name:'Sponsor',roles:'Sponsor · Super Admin',desc:'Study oversight, site and team management, approvals and reports.',icon:Building2,style:'bg-indigo-50 text-indigo-700'}];
 export default function EdgeLogin() {
+ const [mode,setMode]=useState<'pmp'|'platform'>('pmp');
  const [config,setConfig]=useState<PublicConfig|null>(null),[error,setError]=useState(''),[notice,setNotice]=useState('');
  const [portal,setPortal]=useState<Portal|null>(null),[email,setEmail]=useState(''),[password,setPassword]=useState(''),[show,setShow]=useState(false);
  const [session,setSession]=useState<Session|null>(null),[busy,setBusy]=useState(false),[change,setChange]=useState(false);
@@ -47,18 +49,18 @@ export default function EdgeLogin() {
    const data=await response.json();if(!response.ok)throw new Error('Authentication step failed. Check the code or try signing in again.');return data;
  };
  const readProfile=async(token:string)=>{
-   const readSession=(regional:boolean)=>fetch(edgeUrl('/api/users',regional),{headers:{Authorization:'Bearer '+token},cache:'no-store',signal:AbortSignal.timeout(20000)});
+   const readSession=(regional:boolean)=>fetch(edgeUrl(mode==='platform'?'/platform/session?portal='+portal:'/api/users',regional),{headers:{Authorization:'Bearer '+token},cache:'no-store',signal:AbortSignal.timeout(20000)});
    let verified:Response;try{verified=await readSession(true);}catch{verified=await readSession(false);}
    if([502,503,504].includes(verified.status))verified=await readSession(false);
    if(!verified.ok)throw new Error('Assigned access could not be verified.');const profile=await verified.json() as Session;
    if(!profile?.currentUser?.id)throw new Error('Invalid workspace.');
-   if(portalForRole(profile.currentUser.role)!==portal)throw new Error('This account belongs to a different portal. Select its assigned workspace.');
+   if(mode==='platform'?!profile.portals?.includes(portal||''):portalForRole(profile.currentUser.role)!==portal)throw new Error('This account belongs to a different portal. Select its assigned workspace.');
    return profile;
  };
  const completeLogin=async(token:string)=>{const profile=await readProfile(token);currentToken.current=token;setAccessToken(token);setSession(profile);setMfa(null);setOtp('');setSetupMfa(false);setChange(Boolean(profile.currentUser.passwordChangeRequired));};
  const signIn=async(e:React.FormEvent)=>{
   e.preventDefault();if(!config||busy||!portal)return;setBusy(true);setError('');setNotice('');
-  void import('./App').catch(()=>{});
+  void (mode==='platform'?import('./pages/PlatformWorkspace'):import('./App')).catch(()=>{});
   try{
     const response=await fetch(CLINXEL_PROJECT_URL+'/auth/v1/token?grant_type=password',{method:'POST',headers:{apikey:config.publishableKey,'Content-Type':'application/json'},body:JSON.stringify({email,password}),cache:'no-store',redirect:'error',signal:AbortSignal.timeout(30000)});
     setPassword('');const data=await response.json();if(!response.ok||typeof data.access_token!=='string')throw new Error('Sign-in unsuccessful. Check your credentials.');
@@ -89,9 +91,9 @@ export default function EdgeLogin() {
  useEffect(()=>{if(!mfa)return;const timer=setTimeout(()=>{signOut(true);setError('Verification timed out. Sign in again.');},5*60000);return()=>clearTimeout(timer)},[mfa]);
  const passwordSaved=()=>{signOut(true);setError('');setNotice('Password changed. Sign in using your new password.');};
  if(session){
-  if(session.currentUser.passwordChangeRequired)return <main className="min-h-screen bg-slate-100 flex items-center justify-center p-5"><PasswordForm temporary onSaved={passwordSaved} onCancel={()=>signOut(true)}/></main>;
-  return <><Suspense fallback={<main className="p-8 text-slate-600" role="status">Opening authorized workspace…</main>}><App initialSession={session} onSignOut={()=>signOut()} onChangePassword={()=>setChange(true)}/></Suspense>
-  {change&&<div role="dialog" aria-modal="true" aria-label="Change password" className="fixed inset-0 z-[100] bg-slate-950/50 p-4 flex items-center justify-center overflow-auto"><PasswordForm onSaved={passwordSaved} onCancel={()=>setChange(false)}/></div>}</>;
+  if(session.currentUser.passwordChangeRequired)return <main className="min-h-screen bg-slate-100 flex items-center justify-center p-5"><PasswordForm endpoint={mode==='platform'?'/platform/password':undefined} temporary onSaved={passwordSaved} onCancel={()=>signOut(true)}/></main>;
+  return <><Suspense fallback={<main className="p-8 text-slate-600" role="status">Opening authorized workspace…</main>}>{mode==='platform'?<Platform session={session} onSignOut={()=>signOut()} onChangePassword={()=>setChange(true)}/>:<App initialSession={session} onSignOut={()=>signOut()} onChangePassword={()=>setChange(true)}/>}</Suspense>
+  {change&&<div role="dialog" aria-modal="true" aria-label="Change password" className="fixed inset-0 z-[100] bg-slate-950/50 p-4 flex items-center justify-center overflow-auto"><PasswordForm endpoint={mode==='platform'?'/platform/password':undefined} onSaved={passwordSaved} onCancel={()=>setChange(false)}/></div>}</>;
  }
  if(mfa)return <main className="min-h-screen bg-slate-100 flex items-center justify-center p-4"><form className="w-full max-w-md rounded-2xl border bg-white p-7 space-y-4" onSubmit={verifyMfa}><ShieldCheck className="text-teal-700" size={30}/><h2 className="text-xl font-bold">Two-factor authentication</h2>{mfa.secret?<><p className="text-sm">In your authenticator app, add a time-based account manually for CLINXEL using this private setup key. Do not share or store it in study records.</p><div className="bg-slate-100 rounded p-3 font-mono text-sm break-all select-all">{mfa.secret}</div></>:<p className="text-sm">Enter the six-digit code {mfa.phone?'sent to your registered phone':'from your authenticator app'}.</p>}<input autoComplete="one-time-code" inputMode="numeric" pattern="[0-9]{6}" maxLength={6} required value={otp} onChange={e=>setOtp(e.target.value.replace(/[^0-9]/g,''))} className="w-full border rounded-xl px-4 py-3 text-xl tracking-widest" placeholder="000000"/>{error&&<p role="alert" className="text-sm text-rose-700">{error}</p>}<button disabled={busy||otp.length!==6} className="w-full bg-teal-700 text-white rounded-xl py-3 font-semibold disabled:opacity-50">Verify and sign in</button><button type="button" disabled={busy} className="w-full border rounded-xl py-2 text-sm" onClick={()=>signOut(true)}>Cancel / sign in again</button></form></main>;
  const selected=portals.find(x=>x.id===portal);
@@ -103,9 +105,9 @@ export default function EdgeLogin() {
  {!selected?<div className="flex-1 flex items-center px-5 sm:px-10 py-10"><section className="w-full max-w-6xl mx-auto">
   <div className="rounded-3xl overflow-hidden bg-navy-900 px-7 py-10 md:px-12 md:py-14 relative text-white">
    <div className="absolute right-0 top-0 h-full w-1/2 opacity-30 bg-gradient-to-l from-teal-500/30 to-transparent pointer-events-none"/>
-   <div className="relative max-w-2xl"><p className="text-sm font-medium text-teal-300">CLINEXEL-PMP-001 · Version 2.0</p><h2 className="text-3xl sm:text-4xl font-bold mt-3 tracking-tight">Your clinical study workspace</h2><p className="text-slate-300 mt-3 text-base max-w-xl leading-relaxed">Select your organization to sign in using your assigned email and password.</p></div>
+   <div className="relative max-w-2xl"><p className="text-sm font-medium text-teal-300">{mode==='platform'?'Integrated CTMS · EDC · eTMF':'CLINEXEL-PMP-001 · Version 2.0'}</p><h2 className="text-3xl sm:text-4xl font-bold mt-3 tracking-tight">Your clinical study workspace</h2><p className="text-slate-300 mt-3 text-base max-w-xl leading-relaxed">Select your organization to sign in using your assigned email and password.</p></div>
   </div>
-  <div className="mt-7 grid md:grid-cols-3 gap-4 sm:gap-5">{portals.map(p=><button key={p.id} onClick={()=>{setPortal(p.id);if(config)setError('');setNotice('');}} className="group bg-white border border-slate-200 rounded-2xl p-6 text-left shadow-sm transition-colors hover:border-teal-500 focus-visible:ring-2 focus-visible:ring-teal-500"><div className={'w-12 h-12 rounded-xl flex items-center justify-center '+p.style}><p.icon size={25}/></div><h3 className="mt-5 text-2xl font-bold text-navy-900">{p.name}</h3><p className="text-xs font-semibold text-teal-700 mt-1">{p.roles}</p><p className="mt-3 text-sm leading-relaxed text-slate-600 min-h-[60px]">{p.desc}</p><div className="pt-5 mt-4 border-t flex items-center justify-between text-sm font-semibold text-teal-800">Open portal <ArrowRight size={18}/></div></button>)}</div>
+  <div className="mt-6 flex flex-wrap gap-2" aria-label="Workspace mode">{([ ['pmp','Existing PMP-001 study'],['platform','Multi-study platform'] ] as const).map(([key,label])=><button key={key} onClick={()=>{setMode(key);setError('');}} className={'px-4 py-2.5 rounded-xl border text-sm font-semibold '+(mode===key?'bg-teal-700 border-teal-700 text-white':'bg-white text-slate-700')}>{label}</button>)}</div><div className="mt-5 grid md:grid-cols-3 gap-4 sm:gap-5">{portals.map(p=><button key={p.id} onClick={()=>{setPortal(p.id);if(config)setError('');setNotice('');}} className="group bg-white border border-slate-200 rounded-2xl p-6 text-left shadow-sm transition-colors hover:border-teal-500 focus-visible:ring-2 focus-visible:ring-teal-500"><div className={'w-12 h-12 rounded-xl flex items-center justify-center '+p.style}><p.icon size={25}/></div><h3 className="mt-5 text-2xl font-bold text-navy-900">{p.name}</h3><p className="text-xs font-semibold text-teal-700 mt-1">{p.roles}</p><p className="mt-3 text-sm leading-relaxed text-slate-600 min-h-[60px]">{p.desc}</p><div className="pt-5 mt-4 border-t flex items-center justify-between text-sm font-semibold text-teal-800">Open portal <ArrowRight size={18}/></div></button>)}</div>
   {error&&<p role="alert" className="text-rose-700 text-sm mt-3">{error}</p>}
  </section></div>:<div className="flex-1 px-5 sm:px-10 py-8 flex items-center justify-center"><section className="grid lg:grid-cols-[1fr_440px] max-w-5xl w-full bg-white rounded-3xl border border-slate-200 shadow-lg overflow-hidden">
   <div className="bg-navy-900 text-white p-8 sm:p-10 flex flex-col justify-between gap-12"><div><button disabled={busy} onClick={()=>{setPortal(null);setEmail('');setPassword('');setError('');setNotice('');}} className="flex gap-2 items-center text-slate-300 text-sm hover:text-white"><ArrowLeft size={16}/> All portals</button><div className="mt-10 bg-white/10 rounded-xl p-3 w-fit"><selected.icon size={28}/></div><h2 className="text-3xl font-bold mt-5">{selected.name} portal</h2><p className="text-teal-300 mt-2 text-sm">{selected.roles}</p><p className="mt-5 text-slate-300 leading-relaxed text-sm">{selected.desc}</p></div><div className="border-t border-white/15 pt-5 flex gap-2 text-xs text-slate-300"><ShieldCheck size={17} className="text-teal-300 shrink-0"/> Access is based on the account's verified role and site delegation.</div></div>

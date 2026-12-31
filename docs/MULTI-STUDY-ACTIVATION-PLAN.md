@@ -1,17 +1,17 @@
-# CLINXEL: separate clinical study activation plan
+# CLINXEL integrated clinical trial platform — staging release
 
-The currently active clinical EDC is Clinexel-PMP-001 v2.0. New studies may be planned by Sponsor Super Admin in Study Operations → Study portfolio / setup; an independent Sponsor reviewer may approve the plan. This does not activate a new clinical data environment or change the active protocol.
+## Open the correct workspace
+The original Clinexel-PMP-001 v2.0 portal remains independent. On the login page choose **Multi-study platform**, then Sponsor, CRO or Site, and sign in with the explicitly delegated Auth account. Existing PMP accounts do not automatically acquire platform study access. Use synthetic coded subjects only; never enter real patient data.
 
-A separate active study requires the approved protocol/version and applicable consent material, schedule of events, data dictionary, clinical endpoints and safety reporting requirements, roles, site delegation, independent QA review, and approved deployment destination.
+## Setup sequence
+1. Existing immutable platform operator: register a sponsor organization and assign a Sponsor Admin (create a new Auth account with temporary password, or link an existing confirmed Auth UID and email). To administer your own company as the same operator, explicitly add your confirmed identity as its Sponsor Admin and refresh/sign in again.
+2. Sponsor Admin: create CRO partner, create independent study, enter its protocol/version and target. Register sites, PI names and EC reference. Assign a CRO to a site before creating CRA/DM/QA/PM/Finance users. Delegate each role/site and expiry; PI/CRC cannot be assigned multiple sites in the same study.
+3. Data manager / PM creates CRFs from the approved protocol. Use stable field codes, select options, required fields and protocol references. An independent QA reviewer reviews them; a different Sponsor Admin publishes. Activate only after all definitions are published and an active site exists.
+4. CRC or PI: screen coded subject. PI confirms documented test consent and enrollment. Choose CRF, edit, autosave drafts after 1.5 seconds, then submit required fields. Submit corrections with rationale.
+5. CRA/DM: field-level SDV, discrepancy flags and queries; CRC/PI response and CRA/DM closure. PI test attestation needs current password and confirmation. Attestation increments revision and invalidates earlier SDV, so CRA verifies current attested data. Corrections require attestation withdrawal.
+6. CTMS/eTMF: create records, submit for independent review and approval. Small synthetic PDF attachments (200 KB max) are private, permission-checked and hashed. Study lock requires readiness and validation approval; close only after locking.
 
-## Isolation architecture for the next study
-Use a separately provisioned private study schema or authorized separate Supabase project, with an immutable study identifier, dedicated constrained runtime, separate protocol configuration/CRF versions, per-study enrollment and record IDs, consent/eligibility rules, study-specific audit and lock control, and explicit role/site/CRO membership. A selected study must be verified server-side on every operation; never rely on the browser's study selector or client-supplied site ID. The Supabase project target must be explicitly approved. No global clinical table or shared ID counter may automatically expose other studies. Sponsor's portfolio may aggregate permitted non-identifiable summaries only.
+## Architecture and limitations
+A new private PostgreSQL schema is isolated from existing PMP data. Composite study/site foreign keys, explicit membership, row-level security, constrained runtime, append-only audit and immutable EDC revision snapshots, optimistic revision checking, per-study write serialization, no clinical data in browser persistent storage. Sponsor sees aggregate counts, not raw CRFs. CRO registrations are sponsor-scoped; staff may be explicitly delegated across studies. No anonymous access. Lazy-loaded UI and indexed SQL; not load-tested at commercial scale. Only the existing PMP has its specific protocol-scheduled follow-up module; generic multi-study CRFs are manually configured from approved sources. Amendment records are tracked but amendment migration, automatic longitudinal scheduling, ePRO, imaging and validated statistical exports are not complete in the generic workspace. New platform does not inherit legacy accounts automatically. Existing workflow remains as-is.
 
-## Before activation
-1. Sponsor approves the new study and obtains the approved source protocol.
-2. PI and data manager verify the protocol-to-CRF traceability and clinical workflow. Record test evidence in Validation & UAT.
-3. Verify cross-study reads, writes, exports, audit, attachments, and locking are denied, including direct API and database tests.
-4. Run isolated mock recovery and authorized live role tests; approve backup/retention and recovery procedure.
-5. Obtain independent QA acceptance and documented release authorization. No real patient records or clinical electronic signatures in this staging system.
-
-The current release does not provision another live clinical schema or project. This protects the already configured PMP protocol and existing records.
+Formal validation, real account live UAT, access/recovery exercises on approved environments, protocol traceability acceptance, production security assessment, backup and disaster recovery approval, regulatory and sponsor release authorization remain separate prerequisites. This staging system is not approved for actual clinical data or regulated electronic signatures.

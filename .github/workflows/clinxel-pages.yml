@@ -29,7 +29,7 @@ jobs:
           url="https://evtbgljzklntydjgwqtc.supabase.co/functions/v1/clinxel-api"
           ready=false
           for attempt in $(seq 1 30); do
-            if curl --fail --silent --show-error --max-time 10 "$url/health" | jq -e '.status == "ok" and .project == "evtbgljzklntydjgwqtc" and .mode == "staging-only" and .workspaceAccessVersion == 1 and .clinicalWorkflowVersion == 5 and .managementWorkflowVersion == 3 and .performanceVersion == 1 and .portalWorkflowVersion == 2 and .enterpriseVersion == 2' >/dev/null; then
+            if curl --fail --silent --show-error --max-time 10 "$url/health" | jq -e '.status == "ok" and .project == "evtbgljzklntydjgwqtc" and .mode == "staging-only" and .workspaceAccessVersion == 1 and .clinicalWorkflowVersion == 5 and .managementWorkflowVersion == 3 and .performanceVersion == 1 and .portalWorkflowVersion == 2 and .enterpriseVersion == 2 and .platformVersion == 1' >/dev/null; then
               ready=true
               break
             fi
