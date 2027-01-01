@@ -41,3 +41,14 @@ test('possible duplicate confirmation is explicit and bound to exact data review
   assert.equal(canConfirmDifferentParticipant({...review,confirmed:true},review.registrationKey),true);
   assert.equal(canConfirmDifferentParticipant({...review,confirmed:true},'synthetic-site-B / subject-B'),false);
 });
+
+import {moveField,monitoringQueue} from '../src/lib/phaseTwo.js';
+test('CRF moves preserve definitions and ignore invalid drops',()=>{
+ const f=[{key:'a',columns:[1,2]},{key:'b'},{key:'c'}];
+ assert.deepEqual(moveField(f,0,2),[f[1],f[2],f[0]]);
+ assert.equal(moveField(f,1,-1),f);assert.equal(f[0].key,'a');
+});
+test('monitoring prioritizes overdue queries, scopes to listed sites and separates SDV from attestation',()=>{
+ const q=monitoringQueue({sites:['a','b','c','d'].map(id=>({id,code:id})),siteStats:[{site_id:'a',submitted:8,sdv:6,verified:1},{site_id:'b',queries:12},{site_id:'c',queries:1},{site_id:'other',queries:30}],overdue:[{site_id:'c',overdue:1}]});
+ assert.deepEqual(q.map(r=>r.site.id),['c','b','a','d']);assert.equal(q[2].pending,2);assert.equal(q[3].label,'No subjects');
+});
