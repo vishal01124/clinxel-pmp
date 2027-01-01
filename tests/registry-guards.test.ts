@@ -64,3 +64,12 @@ test('Study drafts use aggregates and do not expose subject or operation details
  assert.match(report(s,false,'today'),/10 cumulative enrollments/);
  const safety=report(s,true,'today');assert.match(safety,/Approved 5/);assert.doesNotMatch(safety,/PRIVATE|Paid/);assert.match(safety,/2 overdue/)
 });
+
+import {ocrScale} from '../src/lib/protocolOcr.js';
+test('OCR bounds page raster size and rejects invalid page dimensions',()=>{
+ for(const [w,h] of [[612,792],[50000,50000],[20,50000]]){
+  const s=ocrScale(w,h);
+  assert.ok(s>0&&s<=3&&Math.max(w,h)*s<=3600.000001&&w*h*s*s<=9000000.000001);
+ }
+ assert.throws(()=>ocrScale(0,1));assert.throws(()=>ocrScale(Infinity,1));
+});

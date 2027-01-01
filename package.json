@@ -15,12 +15,14 @@
     "test:postgres": "node --import tsx --test tests/postgres.test.ts"
   },
   "dependencies": {
+    "@tesseract.js-data/eng": "1.0.0",
     "cors": "^2.8.5",
     "express": "^4.21.2",
     "lucide-react": "^0.469.0",
     "pdfjs-dist": "5.4.624",
     "pg": "8.16.3",
-    "recharts": "^2.15.0"
+    "recharts": "^2.15.0",
+    "tesseract.js": "6.0.1"
   },
   "devDependencies": {
     "@electric-sql/pglite": "0.3.14",
