@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {welch,riskRows,draftFromExcerpt,proportionSampleSize} from '../src/lib/advancedStudy.js';
 import { test } from 'node:test';
 import { once } from 'node:events';
 import { PGlite } from '@electric-sql/pglite';
@@ -18,6 +19,17 @@ import {chartWorkbook,pmpReportSheets} from '../src/lib/operationalReport.js';
 import { buildWorkspaceScopeSql } from '../scripts/workspace-scope.mjs';
 import { seedStagingConfiguration } from '../server/db/stagingSeed.js';
 
+test('advanced calculations and draft assistant',()=>{
+ const t=welch([{category:'A',n:5,mean:3,variance:1},{category:'B',n:5,mean:1,variance:1}]);
+ assert.ok(t&&Math.abs(t.t-3.16227766)<1e-7&&Math.abs(t.p-.013349)<.00001);
+ assert.equal(proportionSampleSize(.2,.3,80,0)?.perGroup,294);
+ assert.equal(proportionSampleSize(.2,.2,80,0),null);
+ assert.equal(welch([{category:'A',n:2,mean:3,variance:1},{category:'B',n:5,mean:1,variance:1}]),null);
+ assert.equal(riskRows([{site:'A',completed:10,sdv:3,queries:12,overdue_queries:2}],10,30)[0].score,90);
+ assert.equal(riskRows([{site:'B'}],10,30)[0].level,'Insufficient data');
+ const fields=draftFromExcerpt('BP | number\nBP | number\nEvent | select | Yes;No');
+ assert.deepEqual(fields.map(f=>f.key),['bp','bp_1','event']);assert.equal(fields[2].required,false);assert.deepEqual(fields[2].options,['Yes','No']);
+});
 test('sponsor analysis calculations and isolated demo scenarios',()=>{
  assert.equal(percent(0,0),null);assert.equal(percent(5,10),50);
  assert.equal(wilson(0,0),null);assert.equal(wilson(11,10),null);
@@ -181,7 +193,7 @@ test('isolated PostgreSQL schema, API reads, linked write workflows and rollback
       scoped=true;
       edgeServer = createEdgeApp().listen(0,'127.0.0.1'); await once(edgeServer,'listening');
       const edgeBase = 'http://127.0.0.1:' + (edgeServer.address() as {port:number}).port + '/clinxel-api';
-      const health=await fetch(edgeBase+'/health');assert.equal(health.status,200);const healthBody=await health.json();assert.equal(healthBody.performanceVersion,1);assert.equal(healthBody.clinicalWorkflowVersion,13);assert.equal(healthBody.portalWorkflowVersion,2);assert.equal(healthBody.enterpriseVersion,2);assert.equal(healthBody.platformVersion,1);assert.equal(healthBody.platformWorklistVersion,1);assert.equal(healthBody.platformClinicalVersion,2);
+      const health=await fetch(edgeBase+'/health');assert.equal(health.status,200);const healthBody=await health.json();assert.equal(healthBody.performanceVersion,1);assert.equal(healthBody.clinicalWorkflowVersion,13);assert.equal(healthBody.portalWorkflowVersion,2);assert.equal(healthBody.enterpriseVersion,2);assert.equal(healthBody.platformVersion,1);assert.equal(healthBody.platformWorklistVersion,1);assert.equal(healthBody.platformClinicalVersion,3);
       assert.equal((await fetch(edgeBase+'/api/users',{headers:{'x-user-id':'USR-01'}})).status,401);
       assert.equal((await fetch(edgeBase+'/api/users',{headers:{Authorization:'Bearer other-token'}})).status,401);
       assert.equal((await fetch(edgeBase+'/api/users',{headers:{Authorization:'Bearer staging-token',Origin:'https://example.org'}})).status,403);
@@ -235,7 +247,7 @@ test('isolated PostgreSQL schema, API reads, linked write workflows and rollback
       await platform(p1,'finance',undefined,404);
       await platform(p2,'crc',undefined,404);
       await platform(p1+'/subjects','crc',{site_id:siteB.id,code:'TEST'},423); // draft study
-      const form=await platform(p1+'/forms','dm',{code:'TESTFORM',visit_code:'V0',title:'Test baseline',source_ref:'Test §1',visit_day:0,fields:[{key:'test_value',label:'Test value',type:'number',required:true},{key:'category',label:'Synthetic category',type:'select',required:false,options:['A','B']},{key:'height',label:'Height (cm)',type:'number',required:false},{key:'weight',label:'Weight (kg)',type:'number',required:false},{key:'bmi',label:'BMI',type:'bmi',height_key:'height',weight_key:'weight',required:false},{key:'lesions',label:'Lesions',type:'repeat',required:false,columns:[{key:'number',label:'Lesion',type:'number',required:true},{key:'location',label:'Location',type:'text',required:true}]}]});
+      const form=await platform(p1+'/forms','dm',{code:'TESTFORM',visit_code:'V0',title:'Test baseline',source_ref:'Test §1',visit_day:0,fields:[{key:'test_value',label:'Test value',type:'number',required:true},{key:'predictor',label:'Synthetic predictor',type:'number',required:false},{key:'category',label:'Synthetic category',type:'select',required:false,options:['A','B']},{key:'height',label:'Height (cm)',type:'number',required:false},{key:'weight',label:'Weight (kg)',type:'number',required:false},{key:'bmi',label:'BMI',type:'bmi',height_key:'height',weight_key:'weight',required:false},{key:'lesions',label:'Lesions',type:'repeat',required:false,columns:[{key:'number',label:'Lesion',type:'number',required:true},{key:'location',label:'Location',type:'text',required:true}]}]});
       const followup=await platform(p1+'/forms','dm',{code:'FOLLOWUP',visit_code:'V1',visit_day:30,title:'Follow-up',source_ref:'Test §2',fields:[{key:'test_value',label:'Test value',type:'number',required:true}]});
       await platform(p1+'/control','sponsor',{action:'Activate',reason:'Test'},409);
       await platform(p1+'/forms/'+form.id+'/review','qa',{action:'Review',reason:'QA test'});
@@ -249,11 +261,15 @@ test('isolated PostgreSQL schema, API reads, linked write workflows and rollback
       await platform(mappingPath,'sponsor',{...mappingBody,field_key:'lesions'},400);
       const numericMapping=await platform(mappingPath,'sponsor',mappingBody);
       const categoryMapping=await platform(mappingPath,'sponsor',{...mappingBody,field_key:'category',label:'Synthetic categorical analysis'});
+      const regressionMapping=await platform(mappingPath,'sponsor',{...mappingBody,method:'regression',comparison_key:'predictor',label:'Test regression'});
+      const welchMapping=await platform(mappingPath,'sponsor',{...mappingBody,method:'welch',comparison_key:'category',label:'Test Welch'});
+      await platform(mappingPath,'sponsor',{...mappingBody,method:'survival',comparison_key:'category',event_value:'A'},400);
+      const survivalMapping=await platform(mappingPath,'sponsor',{...mappingBody,method:'survival',comparison_key:'category',event_value:'A',duration_days_confirmed:true,label:'Test survival'});
       await platform(mappingPath,'sponsor',mappingBody,409);
       await platform(mappingPath+'/'+numericMapping.id+'/result','sponsor',undefined,404);
       await platform(mappingPath+'/'+numericMapping.id+'/review','sponsor',{action:'Approve',reference:'Synthetic SAP approval'},400);
-      for(const m of [numericMapping,categoryMapping])await platform(mappingPath+'/'+m.id+'/review','sponsor',{action:'Approve',reference:'Synthetic external approval evidence',confirm:true});
-      assert.equal((await platform(mappingPath,'sponsor')).length,2);
+      for(const m of [numericMapping,categoryMapping,regressionMapping,welchMapping,survivalMapping])await platform(mappingPath+'/'+m.id+'/review','sponsor',{action:'Approve',reference:'Synthetic external approval evidence',confirm:true});
+      assert.equal((await platform(mappingPath,'sponsor')).length,5);
       assert.equal((await platform(mappingPath+'/'+numericMapping.id+'/result','sponsor')).suppressed,true);
       await platform(mappingPath+'/'+numericMapping.id+'/result','crc',undefined,403);
       await platform(mappingPath+'/'+numericMapping.id+'/result','finance',undefined,404);
@@ -365,7 +381,7 @@ test('isolated PostgreSQL schema, API reads, linked write workflows and rollback
         SELECT 'analysis-fixture-'||n,$1,$2,'ANALYSIS-'||n,CASE WHEN n=13 THEN 'Screen Failure' ELSE 'Completed' END,$3,now()
         FROM generate_series(1,13) n`,[st1.id,siteA.id,crc]);
       await pg.query(`INSERT INTO clinxel_platform.entries(id,study_id,site_id,subject_id,form_id,data,status,verified,created_by)
-        SELECT 'analysis-entry-'||n,$1,$2,'analysis-fixture-'||n,$3,jsonb_build_object('test_value',n*10,'category',CASE WHEN n<=5 THEN 'A' ELSE 'B' END),'Attested',n<>11,$4
+        SELECT 'analysis-entry-'||n,$1,$2,'analysis-fixture-'||n,$3,jsonb_build_object('test_value',n*10,'predictor',n*2,'category',CASE WHEN n<=5 THEN 'A' ELSE 'B' END),'Attested',n<>11,$4
         FROM generate_series(1,13) n`,[st1.id,siteA.id,form.id,crc]);
       await pg.query(`INSERT INTO clinxel_platform.queries(id,study_id,site_id,entry_id,field_key,description,status,created_by)
         VALUES('analysis-query',$1,$2,'analysis-entry-12','test_value','Synthetic unresolved query','Open',$3)`,[st1.id,siteA.id,cra]);
@@ -374,6 +390,13 @@ test('isolated PostgreSQL schema, API reads, linked write workflows and rollback
       assert.equal(mapped.suppressed,false);assert.ok(!JSON.stringify(mapped).includes('analysis-fixture'));
       const categories=await platform(mappingPath+'/'+categoryMapping.id+'/result','sponsor');
       assert.deepEqual(categories.summary,[{category:'A',count:5},{category:'B',count:5}]);assert.equal(categories.observed,10);
+      const regression=await platform(mappingPath+'/'+regressionMapping.id+'/result','sponsor');
+      assert.equal(regression.observed,10);assert.equal(regression.summary.slope,5);assert.equal(regression.summary.r_squared,1);
+      const group=await platform(mappingPath+'/'+welchMapping.id+'/result','sponsor');
+      assert.equal(group.observed,10);assert.deepEqual(group.summary.map((g:any)=>g.mean).sort((a:number,b:number)=>a-b),[30,80]);
+      const km=await platform(mappingPath+'/'+survivalMapping.id+'/result','sponsor');
+      assert.equal(km.observed,10);assert.equal(km.summary.find((r:any)=>r.day===30).survival,70);
+      assert.equal(km.summary.find((r:any)=>r.day===60).survival,50);
       await pg.query(`UPDATE clinxel_platform.entries SET data=jsonb_set(data,'{category}','"A"') WHERE id='analysis-entry-6'`);
       assert.equal((await platform(mappingPath+'/'+categoryMapping.id+'/result','sponsor')).suppressed,true);
       await platform(mappingPath+'/'+categoryMapping.id+'/review','sponsor',{action:'Retire',reference:'Locked change'},423);

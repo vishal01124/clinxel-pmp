@@ -4,9 +4,10 @@ import { apiFetch, isHostedStaging } from '../lib/api';
 import { NavFilter } from '../types';
 import { ScreeningWorkflowPanel } from './ScreeningWorkflowPanel';
 import { EdcModal } from './EdcModal';
+import {LegacyJourney} from './PatientJourney';
 
 const PROFILE_TABS = [
-  'Overview', 'Screening', 'Consent', 'Baseline EDC', 'Medical History', 'Cardiac History',
+  'Overview', 'Journey Timeline', 'Screening', 'Consent', 'Baseline EDC', 'Medical History', 'Cardiac History',
   'PCI Procedure', 'Lesions', 'Implanted Devices', 'Medications', 'Follow-ups', 'Clinical Events',
   'AE / SAE', 'Incident Reports', 'Queries', 'Documents', 'Protocol Deviations', 'SDV',
   'PI Signatures', 'Audit Trail', 'Study Exit',
@@ -307,6 +308,7 @@ export const PatientsPage: React.FC<{ initialFilter?: NavFilter; canEdit?: boole
             </div>
           )}
 
+          {activeTab === 'Journey Timeline' && <LegacyJourney profile={profile}/>}
           {(activeTab === 'Follow-ups' || activeTab === 'Baseline EDC') && (
             <div className="space-y-3">
               <div className="font-bold text-sm text-navy-900">{activeTab==='Baseline EDC'?'Baseline V0 — Protocol eCRF':'Follow-up visits V1–V7'}</div>

@@ -125,8 +125,16 @@ platformRouter.post('/studies/:id/cros',endpoint(async(a,req)=>{
  const f=await one('forms',"study_id=? AND id=? AND status='Published'",sid,fid);
  const field=Array.isArray(f?.definition)?f.definition.find((x:any)=>x.key===key):null;
  need(field&&['number','bmi','select'].includes(field.type)&&sap&&label,'Select a published numeric or categorical CRF field and enter the SAP reference and analysis name.',400);
- need(!await one('analysis_mappings',"study_id=? AND form_id=? AND field_key=? AND status<>'Retired'",sid,fid,key),'Retire the existing mapping before adding another version.',409);
- const mappingId=id();await db().prepare('INSERT INTO '+S+'analysis_mappings(id,study_id,form_id,field_key,label,sap_ref,created_by) VALUES (?,?,?,?,?,?,?)').run(mappingId,sid,fid,key,label,sap,a.id);
+ const method=b.method||'descriptive',comparison=txt(b.comparison_key,40)||null,event=txt(b.event_value,100)||null;
+ need(['descriptive','regression','welch','survival'].includes(method),'Unsupported method.',400);
+ const other=Array.isArray(f?.definition)?f.definition.find((x:any)=>x.key===comparison):null;
+ if(method!=='descriptive'){
+  need(['number','bmi'].includes(field.type)&&other&&comparison!==key,'Select distinct numeric outcome and comparison fields.',400);
+  need(method==='regression'?['number','bmi'].includes(other.type):other.type==='select'&&other.options?.length===2,'Choose numeric predictor or exactly two predefined categories.',400);
+  if(method==='survival')need(field.type==='number'&&other.options.includes(event)&&b.duration_days_confirmed===true,'Confirm numeric time-to-event/censoring in days and explicit event category.',400);
+ }else need(!comparison&&!event,'Descriptive mapping must use one field.',400);
+ need(!await one('analysis_mappings',"study_id=? AND form_id=? AND field_key=? AND method=? AND COALESCE(comparison_key,'')=COALESCE(?, '') AND status<>'Retired'",sid,fid,key,method,comparison),'Retire the existing mapping before adding another version.',409);
+ const mappingId=id();await db().prepare('INSERT INTO '+S+'analysis_mappings(id,study_id,form_id,field_key,label,sap_ref,created_by,method,comparison_key,event_value) VALUES (?,?,?,?,?,?,?,?,?,?)').run(mappingId,sid,fid,key,label,sap,a.id,method,comparison,event);
  await log(a,sid,null,'ANALYSIS_MAPPING_CREATED',mappingId,sap);return {id:mappingId};
  }));
  platformRouter.post('/studies/:id/analysis-mappings/:mapping/review',endpoint(async(a,req)=>{
@@ -171,7 +179,7 @@ platformRouter.get('/studies/:id',endpoint(async(a,req)=>{
  return {study:st,isAdmin,sponsor,grants,sites,forms,subjects,entries,queries,operations,members,availableCros,studyCros,stats,siteStats,operationsStats,overdue,trend,breakdown,finance,audit:await db().prepare('SELECT '+auditProjection(sponsor)+' FROM '+S+'audit WHERE study_id=? ORDER BY created_at DESC,id LIMIT 100').all(sid)};
 }));
 
-const subjectCols='id,study_id,site_id,code,status,submitted_count,verified_count,open_queries,created_at';
+const subjectCols='id,study_id,site_id,code,status,submitted_count,verified_count,open_queries,created_at,enrolled_at';
 const entryCols='id,study_id,site_id,subject_id,form_id,revision,status,verified,updated_at';
 const opsCols='id,study_id,site_id,title,kind,reference,details,due_date,status,revision,amount,currency,paid_at,payment_reference,file_name,file_hash,created_by,updated_at';
 function auditProjection(sponsor:boolean){

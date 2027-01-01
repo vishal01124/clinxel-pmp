@@ -40,6 +40,9 @@ export function buildPlatformSql({test=false}={}){
   status text NOT NULL DEFAULT 'Draft' CHECK(status IN ('Draft','Approved','Retired')),
   approval_ref text,approved_by text,approved_at timestamptz,created_by text NOT NULL,created_at timestamptz NOT NULL DEFAULT now(),
   FOREIGN KEY(study_id,form_id) REFERENCES ${s}.forms(study_id,id));
+ ALTER TABLE ${s}.analysis_mappings ADD COLUMN IF NOT EXISTS method text NOT NULL DEFAULT 'descriptive' CHECK(method IN ('descriptive','regression','welch','survival'));
+ ALTER TABLE ${s}.analysis_mappings ADD COLUMN IF NOT EXISTS comparison_key text;
+ ALTER TABLE ${s}.analysis_mappings ADD COLUMN IF NOT EXISTS event_value text;
  CREATE INDEX IF NOT EXISTS platform_analysis_study ON ${s}.analysis_mappings(study_id,status,created_at);
  CREATE INDEX IF NOT EXISTS platform_deadlines_study ON ${s}.query_deadlines(study_id,site_id,status,due_date);
  CREATE INDEX IF NOT EXISTS platform_enrollment_trend ON ${s}.subjects(study_id,enrolled_at);
@@ -102,7 +105,7 @@ export function buildPlatformSql({test=false}={}){
  sql+=`
  CREATE OR REPLACE FUNCTION ${s}.analysis_result(p_study text,p_mapping text) RETURNS jsonb
  LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path TO pg_catalog AS $$
- DECLARE m record; field_def jsonb; field_type text; result jsonb; total_n integer; valid_n integer; distinct_small boolean;
+ DECLARE m record; field_def jsonb; field_type text; result jsonb; total_n integer; valid_n integer; distinct_small boolean; other_def jsonb; other_type text; events integer; censored integer;
  BEGIN
   IF NOT EXISTS(SELECT 1 FROM ${s}.studies st JOIN ${s}.company_users cu ON cu.company_id=st.sponsor_id
     WHERE st.id=p_study AND cu.user_id=current_setting('clinxel.actor_id',true) AND cu.active AND cu.role IN ('Sponsor Admin','Sponsor Reviewer')) THEN
@@ -116,6 +119,51 @@ export function buildPlatformSql({test=false}={}){
   IF field_type IS NULL OR field_type NOT IN ('number','bmi','select') THEN RETURN NULL; END IF;
   -- One entry per participant/form, with no open queries. No arbitrary filter, date slice or subject selector.
   SELECT count(*)::int INTO total_n FROM ${s}.subjects p WHERE p.study_id=p_study AND p.status IN ('Enrolled','Completed','Withdrawn') AND p.enrolled_at IS NOT NULL;
+  IF m.method<>'descriptive' THEN
+   SELECT x.value INTO other_def FROM jsonb_array_elements(m.definition) AS x(value) WHERE x.value->>'key'=m.comparison_key;
+   other_type:=other_def->>'type';
+   IF field_type NOT IN ('number','bmi') OR m.field_key=m.comparison_key OR other_type IS NULL THEN RETURN NULL; END IF;
+   IF m.method='regression' AND other_type IN ('number','bmi') THEN
+    WITH pairs AS (
+     SELECT (e.data->>m.field_key)::numeric AS y,(e.data->>m.comparison_key)::numeric AS x
+     FROM ${s}.entries e JOIN ${s}.subjects p ON p.study_id=e.study_id AND p.site_id=e.site_id AND p.id=e.subject_id
+     WHERE e.study_id=p_study AND e.form_id=m.form_id AND e.status='Attested' AND e.verified AND p.enrolled_at IS NOT NULL
+     AND p.status IN ('Enrolled','Completed','Withdrawn') AND jsonb_typeof(e.data->m.field_key)='number' AND jsonb_typeof(e.data->m.comparison_key)='number'
+     AND NOT EXISTS(SELECT 1 FROM ${s}.queries q WHERE q.study_id=e.study_id AND q.entry_id=e.id AND q.status<>'Closed')
+     AND abs((e.data->>m.field_key)::numeric)<=1e100 AND abs((e.data->>m.comparison_key)::numeric)<=1e100
+    ) SELECT count(*)::int,jsonb_build_object('slope',regr_slope(y::float8,x::float8),'intercept',regr_intercept(y::float8,x::float8),'r_squared',CASE WHEN regr_r2(y::float8,x::float8) IS NOT NULL THEN LEAST(1,GREATEST(0,regr_r2(y::float8,x::float8))) END,'correlation',CASE WHEN corr(y::float8,x::float8) IS NOT NULL THEN LEAST(1,GREATEST(-1,corr(y::float8,x::float8))) END) INTO valid_n,result FROM pairs;
+   ELSIF m.method IN ('welch','survival') AND other_type='select' AND jsonb_array_length(other_def->'options')=2 THEN
+    IF m.method='welch' THEN
+     WITH pairs AS (
+      SELECT (e.data->>m.field_key)::numeric AS y,e.data->>m.comparison_key AS grp
+      FROM ${s}.entries e JOIN ${s}.subjects p ON p.study_id=e.study_id AND p.site_id=e.site_id AND p.id=e.subject_id
+      WHERE e.study_id=p_study AND e.form_id=m.form_id AND e.status='Attested' AND e.verified AND p.enrolled_at IS NOT NULL
+      AND p.status IN ('Enrolled','Completed','Withdrawn') AND jsonb_typeof(e.data->m.field_key)='number' AND other_def->'options' @> jsonb_build_array(e.data->m.comparison_key)
+      AND NOT EXISTS(SELECT 1 FROM ${s}.queries q WHERE q.study_id=e.study_id AND q.entry_id=e.id AND q.status<>'Closed')
+     ), counts AS (SELECT opt.category,count(p.y)::int AS n,avg(p.y)::float8 AS mean,var_samp(p.y)::float8 AS variance FROM jsonb_array_elements_text(other_def->'options') WITH ORDINALITY opt(category,ord) LEFT JOIN pairs p ON p.grp=opt.category GROUP BY opt.category,opt.ord ORDER BY opt.ord)
+     SELECT sum(n)::int,bool_or(n<5),jsonb_agg(jsonb_build_object('category',category,'n',n,'mean',mean,'variance',variance)) INTO valid_n,distinct_small,result FROM counts;
+    ELSE
+     IF NOT (other_def->'options' @> jsonb_build_array(m.event_value)) THEN RETURN NULL; END IF;
+     WITH observed AS (
+      SELECT (e.data->>m.field_key)::numeric AS t,(e.data->>m.comparison_key=m.event_value) AS event
+      FROM ${s}.entries e JOIN ${s}.subjects p ON p.study_id=e.study_id AND p.site_id=e.site_id AND p.id=e.subject_id
+      WHERE e.study_id=p_study AND e.form_id=m.form_id AND e.status='Attested' AND e.verified AND p.enrolled_at IS NOT NULL
+      AND p.status IN ('Enrolled','Completed','Withdrawn') AND jsonb_typeof(e.data->m.field_key)='number' AND other_def->'options' @> jsonb_build_array(e.data->m.comparison_key)
+      AND NOT EXISTS(SELECT 1 FROM ${s}.queries q WHERE q.study_id=e.study_id AND q.entry_id=e.id AND q.status<>'Closed')
+      AND (e.data->>m.field_key)::numeric>=0
+     ), freq AS (SELECT t,count(*) AS removed,count(*) FILTER(WHERE event) AS d FROM observed GROUP BY t),
+     risk AS (SELECT t,d,sum(removed) OVER(ORDER BY t DESC) AS at_risk FROM freq),
+     curve AS (SELECT t,at_risk,CASE WHEN max(CASE WHEN d=at_risk THEN 1 ELSE 0 END) OVER(ORDER BY t)>0 THEN 0 ELSE exp(sum(CASE WHEN d<at_risk THEN ln(1-d/at_risk) ELSE 0 END) OVER(ORDER BY t)) END AS survival FROM risk),
+     grid AS (SELECT g.day,(SELECT count(*) FROM observed o WHERE o.t>=g.day) AS at_risk,COALESCE((SELECT c.survival FROM curve c WHERE c.t<=g.day ORDER BY c.t DESC LIMIT 1),1) AS survival FROM generate_series(0,3600,30) g(day))
+     SELECT (SELECT count(*)::int FROM observed),(SELECT count(*)::int FROM observed WHERE event),(SELECT count(*)::int FROM observed WHERE NOT event),
+       (SELECT jsonb_agg(jsonb_build_object('day',day,'survival',round(survival*100,3),'at_risk',at_risk) ORDER BY day) FROM grid WHERE at_risk>=5)
+       INTO valid_n,events,censored,result;
+     distinct_small:=(events BETWEEN 1 AND 4 OR censored BETWEEN 1 AND 4);
+    END IF;
+   ELSE RETURN NULL; END IF;
+   IF valid_n<5 OR COALESCE(distinct_small,false) THEN RETURN jsonb_build_object('suppressed',true,'cohort',total_n,'type',m.method); END IF;
+   RETURN jsonb_build_object('suppressed',false,'cohort',total_n,'observed',valid_n,'unavailable',total_n-valid_n,'type',m.method,'summary',result);
+  END IF;
   IF field_type IN ('number','bmi') THEN
    WITH observed AS (
     SELECT CASE WHEN jsonb_typeof(e.data->m.field_key)='number' THEN (e.data->>m.field_key)::numeric END AS v

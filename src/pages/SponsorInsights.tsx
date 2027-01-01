@@ -3,6 +3,7 @@ import {Activity,BarChart3,CheckCircle2,Download,FlaskConical,RefreshCw,ShieldCh
 import {AreaChart,Area,BarChart,Bar,XAxis,YAxis,CartesianGrid,Tooltip,Legend,ResponsiveContainer} from 'recharts';
 import {apiFetch} from '../lib/api';
 import StudyAnalysis from './StudyAnalysis';
+import RiskMonitoring from './RiskMonitoring';
 import {downloadChartWorkbook,type ChartSheet} from '../lib/operationalReport';
 import {demoInsights,platformInsights,percent,sum,wilson,type Insight,type Row} from '../lib/sponsorInsights';
 
@@ -56,6 +57,7 @@ export default function SponsorInsights({mode,study}:{mode:Mode;study?:Row}){
    </>}
   </>}
   {data&&view==='quality'&&<>
+   <RiskMonitoring data={data}/>
    <div className="grid sm:grid-cols-2 xl:grid-cols-4 gap-3"><Metric label="Outstanding queries" value={sum(data.siteRows,'queries')} note="Not closed or cancelled"/><Metric label="Overdue queries" value={sum(data.siteRows,'overdue_queries')} note="Outstanding past recorded due date"/><Metric label="SDV completion" value={pct(sum(data.siteRows,'sdv'),sum(data.siteRows,data.platform?'submitted':'completed'))} note={data.platform?'Source verified / submitted entries':'Verified / completed visits'}/><Metric label={data.platform?'Final verification pending':'Pending PI signatures'} value={data.platform?Math.max(0,sum(data.siteRows,'submitted')-sum(data.siteRows,'verified')):sum(data.siteRows,'pending_pi')} note={data.platform?'Submitted entries not fully verified':'Completed visits not signed'}/></div>
    <section className={panel}><h3 className="font-bold">Site worklist · query backlog</h3><Graph rows={data.siteRows} x="site" series={['queries','overdue_queries']}/><div className="flex flex-wrap gap-3 items-center mt-4 mb-3"><label className="text-sm">Site <select className="border rounded-lg p-2 bg-white" value={site} onChange={e=>setSite(e.target.value)}><option value="">All sites</option>{data.siteRows.map(r=><option key={r.site} value={r.site}>{r.site} — {r.hospital}</option>)}</select></label><label className="flex gap-2 items-center text-sm"><input type="checkbox" checked={onlyIssues} onChange={e=>setOnlyIssues(e.target.checked)}/> Sites with outstanding work only</label></div><Table rows={quality} columns={qualityColumns(data)}/><p className="text-xs text-slate-500 mt-3">Excel uses the selected site worklist filter. Sponsor review is read-only; site staff and assigned monitors resolve entries and queries in their own workspaces.</p></section>
    {data.formQuality&&<section className={panel}><h3 className="font-bold mb-3">eCRF completeness by saved form</h3><Table rows={formRows(data)} columns={['Form','Saved','Submitted','Incomplete']}/><p className="text-xs text-slate-500 mt-2">Incomplete means recorded completion below 100%. Not-yet-created forms are not counted here.</p></section>}
