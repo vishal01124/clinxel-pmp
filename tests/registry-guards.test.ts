@@ -52,3 +52,15 @@ test('monitoring prioritizes overdue queries, scopes to listed sites and separat
  const q=monitoringQueue({sites:['a','b','c','d'].map(id=>({id,code:id})),siteStats:[{site_id:'a',submitted:8,sdv:6,verified:1},{site_id:'b',queries:12},{site_id:'c',queries:1},{site_id:'other',queries:30}],overdue:[{site_id:'c',overdue:1}]});
  assert.deepEqual(q.map(r=>r.site.id),['c','b','a','d']);assert.equal(q[2].pending,2);assert.equal(q[3].label,'No subjects');
 });
+import {checkedSuggestions,report} from '../src/lib/drafting.js';
+test('PDF proposals require literal evidence and no inferred required flag',()=>{
+ const q={label:'Study date',quote:'Study date recorded',type:'date',required:true};
+ const rows=checkedSuggestions(JSON.stringify([q,q,{...q,label:'Invented'},{...q,quote:'Study date invented'}]),q.quote,7);
+ assert.equal(rows.length,1);assert.equal(rows[0].required,false);assert.match(rows[0].source,/Page 7/);
+ assert.throws(()=>checkedSuggestions('[]','',1))
+});
+test('Study drafts use aggregates and do not expose subject or operation details',()=>{
+ const s={study:{code:'T',protocol_version:'1',target:24},stats:{screened:12,enrolled:10,submitted:7,sdv:5,queries:3},sites:[{status:'Active'}],overdue:[{overdue:2}],breakdown:[{kind:'safety',status:'Approved',count:5},{kind:'invoice',status:'Paid',count:3}],subjects:[{name:'PRIVATE'}],operations:[{details:'PRIVATE'}]};
+ assert.match(report(s,false,'today'),/10 cumulative enrollments/);
+ const safety=report(s,true,'today');assert.match(safety,/Approved 5/);assert.doesNotMatch(safety,/PRIVATE|Paid/);assert.match(safety,/2 overdue/)
+});
