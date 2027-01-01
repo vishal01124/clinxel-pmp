@@ -34,6 +34,15 @@ try {
   if(policies.rows[0].n!==SITE_TABLES.length) throw Error();
   const verified=await client.query("SELECT clinxel_pmp.clinxel_management_version() AS version, (SELECT count(*)::int FROM clinxel_pmp.management_records WHERE id='study-control') AS control");
   if(verified.rows[0].version!==3||verified.rows[0].control!==1) throw Error();
+  // Analysis is private to the verified Edge role; deployment fails if the new
+  // projection is publicly executable or its mapping registry lacks RLS.
+  const analysis=await client.query(`SELECT
+    has_function_privilege('anon','clinxel_platform.analysis_result(text,text)','EXECUTE') AS anon_allowed,
+    has_function_privilege('authenticated','clinxel_platform.analysis_result(text,text)','EXECUTE') AS browser_allowed,
+    has_function_privilege('clinxel_edge_runtime','clinxel_platform.analysis_result(text,text)','EXECUTE') AS runtime_allowed,
+    (SELECT relrowsecurity FROM pg_class WHERE oid='clinxel_platform.analysis_mappings'::regclass) AS mapping_rls`);
+  const ar=analysis.rows[0];
+  if(ar.anon_allowed||ar.browser_allowed||!ar.runtime_allowed||!ar.mapping_rls) throw Error();
   await client.query('COMMIT');
   console.log('CLINXEL scoped-workspace access policies verified. Existing records retained.');
 } catch {

@@ -2,6 +2,7 @@ import React,{useEffect,useState} from 'react';
 import {Activity,BarChart3,CheckCircle2,Download,FlaskConical,RefreshCw,ShieldCheck,AlertTriangle} from 'lucide-react';
 import {AreaChart,Area,BarChart,Bar,XAxis,YAxis,CartesianGrid,Tooltip,Legend,ResponsiveContainer} from 'recharts';
 import {apiFetch} from '../lib/api';
+import StudyAnalysis from './StudyAnalysis';
 import {downloadChartWorkbook,type ChartSheet} from '../lib/operationalReport';
 import {demoInsights,platformInsights,percent,sum,wilson,type Insight,type Row} from '../lib/sponsorInsights';
 
@@ -48,7 +49,7 @@ export default function SponsorInsights({mode,study}:{mode:Mode;study?:Row}){
   {data&&view==='analysis'&&<>
    <div className="grid sm:grid-cols-2 xl:grid-cols-4 gap-3"><Metric label="Enrolled participants" value={data.cohort.enrolled} note={'Target '+fmt(data.target)}/><Metric label="Recruitment progress" value={pct(data.cohort.enrolled,data.target)} note="Recorded enrollments / target"/><Metric label="Screened records" value={sum(data.siteRows,'screened')} note="All recorded participant records"/><Metric label="Enrollment dates recorded" value={sum(data.trend,'enrolled')} note="Dated enrollments only"/></div>
    <div className="grid xl:grid-cols-2 gap-4"><section className={panel}><h3 className="font-bold">Monthly recruitment</h3><Graph rows={data.trend} x="month" series={['enrolled']} line/></section><section className={panel}><h3 className="font-bold">Site recruitment</h3><Graph rows={data.siteRows} x="site" series={['enrolled','target']}/></section></div>
-   {data.platform?<section className={panel}><h3 className="font-bold">Clinical variable analysis</h3><p className="text-sm text-slate-600 mt-2">This configurable study currently exposes operational aggregates only. Clinical-variable and endpoint analyses require a study-specific approved CRF mapping and statistical analysis plan; these are not inferred from unrelated forms.</p></section>:<>
+   {data.platform&&study?<StudyAnalysis key={study.study.id} study={study}/>:<>
     <div className="grid xl:grid-cols-2 gap-4"><section className={panel}><h3 className="font-bold mb-3">Age distribution summary</h3><Table rows={ageRows(data)} columns={['Metric','Value']}/></section><section className={panel}><h3 className="font-bold">Recorded gender</h3><Graph rows={data.demographics||[]} x="category" series={['count']}/><Table rows={(data.demographics||[]).map(r=>({Category:r.category,Count:r.count,'% of enrolled':pct(r.count,data.cohort.enrolled)}))} columns={['Category','Count','% of enrolled']}/></section></div>
     <section className={panel}><h3 className="font-bold mb-2">Recorded composite endpoint participants</h3><p className="text-xs text-slate-500 mb-4">Distinct enrolled participants with recorded matching endpoint categories, including pending adjudication. Denominator is all enrolled participants. Wilson intervals describe recorded proportions only; unknown or incomplete follow-up is not evidence of no event. Not an adjudicated incidence, survival or efficacy estimate.</p><Table rows={endpointRows(data)} columns={['Measure','Participants','Enrollment denominator','Recorded percent','Wilson 95% CI']}/></section>
     <section className={panel}><h3 className="font-bold mb-3">Recorded safety events</h3><Table rows={safetyRows(data)} columns={['Measure','Count']}/></section>

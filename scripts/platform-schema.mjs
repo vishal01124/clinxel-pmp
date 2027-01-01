@@ -34,6 +34,13 @@ export function buildPlatformSql({test=false}={}){
  ALTER TABLE ${s}.operations ADD COLUMN IF NOT EXISTS payment_reference text;
  ALTER TABLE ${s}.operations ADD COLUMN IF NOT EXISTS paid_at timestamptz;
  CREATE TABLE IF NOT EXISTS ${s}.query_deadlines(query_id text PRIMARY KEY REFERENCES ${s}.queries(id),study_id text NOT NULL,site_id text NOT NULL,due_date date NOT NULL,status text NOT NULL CHECK(status IN ('Open','Answered','Closed')),FOREIGN KEY(study_id,site_id) REFERENCES ${s}.sites(study_id,id));
+ CREATE TABLE IF NOT EXISTS ${s}.analysis_mappings(
+  id text PRIMARY KEY,study_id text NOT NULL REFERENCES ${s}.studies(id),form_id text NOT NULL,
+  field_key text NOT NULL,label text NOT NULL,sap_ref text NOT NULL,
+  status text NOT NULL DEFAULT 'Draft' CHECK(status IN ('Draft','Approved','Retired')),
+  approval_ref text,approved_by text,approved_at timestamptz,created_by text NOT NULL,created_at timestamptz NOT NULL DEFAULT now(),
+  FOREIGN KEY(study_id,form_id) REFERENCES ${s}.forms(study_id,id));
+ CREATE INDEX IF NOT EXISTS platform_analysis_study ON ${s}.analysis_mappings(study_id,status,created_at);
  CREATE INDEX IF NOT EXISTS platform_deadlines_study ON ${s}.query_deadlines(study_id,site_id,status,due_date);
  CREATE INDEX IF NOT EXISTS platform_enrollment_trend ON ${s}.subjects(study_id,enrolled_at);
  CREATE OR REPLACE FUNCTION ${s}.operator() RETURNS boolean LANGUAGE sql STABLE SET search_path TO pg_catalog,clinxel_pmp AS $$ SELECT COALESCE(clinxel_pmp.clinxel_actor_role()='System Administrator',false) $$;
@@ -79,14 +86,62 @@ export function buildPlatformSql({test=false}={}){
   queries:{select:rawClinical,insert:`(created_by=${actor} AND ${monitor})`,update:`(${edit} OR ${monitor})`},
   query_deadlines:{select:subjectRead,insert:monitor,update:`(${edit} OR ${monitor})`},
   operations:{select:opsRead,insert:`(created_by=${actor} AND (${sa('study_id')} OR (site_id IS NOT NULL AND ${role('study_id','site_id',staff)} AND (kind NOT IN ('budget','invoice') OR ${role('study_id','site_id',['Finance','PM'])}))))`,update:`(${sa('study_id')} OR (site_id IS NOT NULL AND ${role('study_id','site_id',staff)} AND (kind NOT IN ('budget','invoice') OR ${role('study_id','site_id',['Finance','PM'])})))`},
+  analysis_mappings:{select:`${s}.sponsor_view(study_id)`,insert:`(created_by=${actor} AND ${sa('study_id')})`,update:sa('study_id')},
   audit:{select:`(${s}.sponsor_view(study_id) OR (site_id IS NOT NULL AND ${site('study_id','site_id')}) OR actor_id=${actor})`,insert:`(actor_id=${actor} AND (${sa('study_id')} OR (site_id IS NOT NULL AND ${site('study_id','site_id')}) OR ${s}.has_study(study_id)))`}
  };
  for(const [table,rules] of Object.entries(policies)){
   sql+=`ALTER TABLE ${s}.${table} ENABLE ROW LEVEL SECURITY; REVOKE ALL ON ${s}.${table} FROM PUBLIC${test?'':', anon, authenticated'}; REVOKE ALL ON ${s}.${table} FROM ${r};\n`;
   for(const [verb,predicate] of Object.entries(rules)){
-   const columns=verb==='update'?({company_users:'(active)',study_users:'(active,valid_to)',studies:'(status,title)',sites:'(status,ec_reference,cro_id)',forms:'(status,reviewed_by)',subjects:'(status,consent_ref,submitted_count,verified_count,open_queries,enrolled_at,sdv_count)',entries:'(data,revision,status,sdv,verified,updated_at)',queries:'(response,status,updated_at)',query_deadlines:'(status)',operations:'(status,revision,updated_at,payment_reference,paid_at)'}[table]||''):'';
+   const columns=verb==='update'?({company_users:'(active)',study_users:'(active,valid_to)',studies:'(status,title)',sites:'(status,ec_reference,cro_id)',forms:'(status,reviewed_by)',subjects:'(status,consent_ref,submitted_count,verified_count,open_queries,enrolled_at,sdv_count)',entries:'(data,revision,status,sdv,verified,updated_at)',queries:'(response,status,updated_at)',query_deadlines:'(status)',operations:'(status,revision,updated_at,payment_reference,paid_at)',analysis_mappings:'(status,approval_ref,approved_by,approved_at)'}[table]||''):'';
    sql+=`GRANT ${verb.toUpperCase()}${columns} ON ${s}.${table} TO ${r}; DROP POLICY IF EXISTS platform_${verb} ON ${s}.${table}; CREATE POLICY platform_${verb} ON ${s}.${table} FOR ${verb.toUpperCase()} TO ${r} ${verb==='insert'?`WITH CHECK (${predicate})`:`USING (${predicate})${verb==='update'?` WITH CHECK (${predicate})`:''}`};\n`;
   }
  }
+ // The runtime actor is set only after verified Edge authentication. This private function
+ // deliberately bypasses raw-entry RLS solely to return fixed study-level aggregates.
+ // Explicit tenant membership, approved mapping, published definition and fixed cohort are rechecked inside SQL.
+ sql+=`
+ CREATE OR REPLACE FUNCTION ${s}.analysis_result(p_study text,p_mapping text) RETURNS jsonb
+ LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path TO pg_catalog AS $$
+ DECLARE m record; field_def jsonb; field_type text; result jsonb; total_n integer; valid_n integer; distinct_small boolean;
+ BEGIN
+  IF NOT EXISTS(SELECT 1 FROM ${s}.studies st JOIN ${s}.company_users cu ON cu.company_id=st.sponsor_id
+    WHERE st.id=p_study AND cu.user_id=current_setting('clinxel.actor_id',true) AND cu.active AND cu.role IN ('Sponsor Admin','Sponsor Reviewer')) THEN
+   RETURN NULL;
+  END IF;
+  SELECT am.*,f.definition,f.status AS form_status INTO m FROM ${s}.analysis_mappings am JOIN ${s}.forms f
+   ON f.study_id=am.study_id AND f.id=am.form_id WHERE am.study_id=p_study AND am.id=p_mapping AND am.status='Approved' AND am.approval_ref IS NOT NULL AND am.approval_ref<>'' AND am.approved_by IS NOT NULL AND am.approved_at IS NOT NULL AND f.status='Published';
+  IF NOT FOUND THEN RETURN NULL; END IF;
+  SELECT x.value INTO field_def FROM jsonb_array_elements(m.definition) AS x(value) WHERE x.value->>'key'=m.field_key;
+  field_type:=field_def->>'type';
+  IF field_type IS NULL OR field_type NOT IN ('number','bmi','select') THEN RETURN NULL; END IF;
+  -- One entry per participant/form, with no open queries. No arbitrary filter, date slice or subject selector.
+  SELECT count(*)::int INTO total_n FROM ${s}.subjects p WHERE p.study_id=p_study AND p.status IN ('Enrolled','Completed','Withdrawn') AND p.enrolled_at IS NOT NULL;
+  IF field_type IN ('number','bmi') THEN
+   WITH observed AS (
+    SELECT CASE WHEN jsonb_typeof(e.data->m.field_key)='number' THEN (e.data->>m.field_key)::numeric END AS v
+    FROM ${s}.entries e JOIN ${s}.subjects p ON p.study_id=e.study_id AND p.site_id=e.site_id AND p.id=e.subject_id
+    WHERE e.study_id=p_study AND e.form_id=m.form_id AND e.status='Attested' AND e.verified AND p.enrolled_at IS NOT NULL
+     AND p.status IN ('Enrolled','Completed','Withdrawn') AND NOT EXISTS(SELECT 1 FROM ${s}.queries q WHERE q.study_id=e.study_id AND q.entry_id=e.id AND q.status<>'Closed')
+   )
+   SELECT count(v)::int,jsonb_build_object('mean',round(avg(v),2),'sd',round(stddev_samp(v),2),
+      'median',round((percentile_cont(0.5) WITHIN GROUP (ORDER BY v))::numeric,2),
+      'q1',round((percentile_cont(0.25) WITHIN GROUP (ORDER BY v))::numeric,2),
+      'q3',round((percentile_cont(0.75) WITHIN GROUP (ORDER BY v))::numeric,2)) INTO valid_n,result FROM observed;
+  ELSE
+   WITH observed AS (
+    SELECT e.data->>m.field_key AS v FROM ${s}.entries e JOIN ${s}.subjects p ON p.study_id=e.study_id AND p.site_id=e.site_id AND p.id=e.subject_id
+    WHERE e.study_id=p_study AND e.form_id=m.form_id AND e.status='Attested' AND e.verified AND p.enrolled_at IS NOT NULL
+     AND p.status IN ('Enrolled','Completed','Withdrawn') AND jsonb_typeof(e.data->m.field_key)='string'
+     AND field_def->'options' @> jsonb_build_array(e.data->m.field_key)
+     AND NOT EXISTS(SELECT 1 FROM ${s}.queries q WHERE q.study_id=e.study_id AND q.entry_id=e.id AND q.status<>'Closed')
+   ), counts AS (SELECT opt.category,count(o.v)::int AS n FROM jsonb_array_elements_text(field_def->'options') opt(category) LEFT JOIN observed o ON o.v=opt.category GROUP BY opt.category)
+   SELECT COALESCE(sum(n),0)::int,COALESCE(bool_or(n BETWEEN 1 AND 4),false),jsonb_agg(jsonb_build_object('category',category,'count',n) ORDER BY category) INTO valid_n,distinct_small,result FROM counts;
+  END IF;
+  IF valid_n<5 OR COALESCE(distinct_small,false) THEN RETURN jsonb_build_object('suppressed',true,'cohort',total_n,'type',field_type); END IF;
+  RETURN jsonb_build_object('suppressed',false,'cohort',total_n,'observed',valid_n,'unavailable',total_n-valid_n,'type',field_type,'summary',result);
+ END $$;
+ REVOKE ALL ON FUNCTION ${s}.analysis_result(text,text) FROM PUBLIC${test?'':', anon, authenticated'};
+ GRANT EXECUTE ON FUNCTION ${s}.analysis_result(text,text) TO ${r};
+ `;
  return sql;
 }

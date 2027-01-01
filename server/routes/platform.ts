@@ -112,6 +112,42 @@ platformRouter.post('/studies/:id/cros',endpoint(async(a,req)=>{
  if(!croId){const c=code(b.code),name=txt(b.name,160);need(c&&name,'Select existing CRO or enter a unique CRO code and name.',400);need(!await one('companies',"kind='CRO' AND owner_sponsor_id=? AND code=?",st.sponsor_id,c),'CRO code already exists for this sponsor. Assign the existing CRO instead.',409);croId=id();await db().prepare("INSERT INTO "+S+"companies(id,code,name,kind,owner_sponsor_id,created_by) VALUES (?,?,?,'CRO',?,?)").run(croId,c,name,st.sponsor_id,a.id);}
  await attachStudyCro(a,sid,String(st.sponsor_id),croId);return {id:croId};
 }));
+// Study-scoped analysis mappings are append-only definitions. Approval records external SAP evidence;
+ // it is not a validated electronic signature or an automated determination of SAP compliance.
+ platformRouter.get('/studies/:id/analysis-mappings',endpoint(async(_a,req)=>{
+ const sid=String(req.params.id);await study(sid);need(await can('sponsor_view',sid));
+ return all('analysis_mappings','study_id=?',[sid],'created_at DESC');
+ }));
+ platformRouter.post('/studies/:id/analysis-mappings',endpoint(async(a,req)=>{
+ const sid=String(req.params.id),st=await study(sid,true),b=req.body||{};need(await admin(sid));
+ need(['Draft','Active'].includes(String(st.status)),'Study locked.',423);
+ const fid=txt(b.form_id,36),key=txt(b.field_key,40),sap=txt(b.sap_ref,200),label=txt(b.label,120);
+ const f=await one('forms',"study_id=? AND id=? AND status='Published'",sid,fid);
+ const field=Array.isArray(f?.definition)?f.definition.find((x:any)=>x.key===key):null;
+ need(field&&['number','bmi','select'].includes(field.type)&&sap&&label,'Select a published numeric or categorical CRF field and enter the SAP reference and analysis name.',400);
+ need(!await one('analysis_mappings',"study_id=? AND form_id=? AND field_key=? AND status<>'Retired'",sid,fid,key),'Retire the existing mapping before adding another version.',409);
+ const mappingId=id();await db().prepare('INSERT INTO '+S+'analysis_mappings(id,study_id,form_id,field_key,label,sap_ref,created_by) VALUES (?,?,?,?,?,?,?)').run(mappingId,sid,fid,key,label,sap,a.id);
+ await log(a,sid,null,'ANALYSIS_MAPPING_CREATED',mappingId,sap);return {id:mappingId};
+ }));
+ platformRouter.post('/studies/:id/analysis-mappings/:mapping/review',endpoint(async(a,req)=>{
+ const sid=String(req.params.id),st=await study(sid,true),b=req.body||{};need(await admin(sid));
+ need(['Draft','Active'].includes(String(st.status)),'Study locked.',423);
+ const mid=String(req.params.mapping),m=await one('analysis_mappings','study_id=? AND id=? FOR UPDATE',sid,mid);need(m,'Mapping not found.',404);
+ const ref=txt(b.reference,200);need(ref,'Documented approval reference or retirement reason required.',400);
+ if(b.action==='Approve'&&m.status==='Draft'){
+  need(b.confirm===true,'Confirm externally approved SAP mapping.',400);
+  await db().prepare("UPDATE "+S+"analysis_mappings SET status='Approved',approval_ref=?,approved_by=?,approved_at=now() WHERE study_id=? AND id=?").run(ref,a.id,sid,mid);
+ }else if(b.action==='Retire'&&['Draft','Approved'].includes(String(m.status))){
+  await db().prepare("UPDATE "+S+"analysis_mappings SET status='Retired' WHERE study_id=? AND id=?").run(sid,mid);
+ }else throw new Problem(409,'Invalid analysis mapping transition.');
+ await log(a,sid,null,'ANALYSIS_MAPPING_'+(b.action==='Approve'?'APPROVED':'RETIRED'),mid,ref);return {ok:true};
+ }));
+ platformRouter.get('/studies/:id/analysis-mappings/:mapping/result',endpoint(async(_a,req)=>{
+ const sid=String(req.params.id);await study(sid);need(await can('sponsor_view',sid));
+ const mid=String(req.params.mapping),row=await db().prepare('SELECT '+S+'analysis_result(?,?) AS result').get(sid,mid);
+ need(row?.result,'Approved analysis mapping not found.',404);
+ return {asOf:new Date().toISOString(),...row.result as Record<string,unknown>};
+ }));
 platformRouter.get('/studies/:id',endpoint(async(a,req)=>{
  const sid=String(req.params.id),st=await study(sid);
  const isAdmin=await admin(sid),sponsor=await can('sponsor_view',sid),grants=await all('study_users','study_id=? AND user_id=? AND active AND valid_to>=CURRENT_DATE',[sid,a.id]);

@@ -181,7 +181,7 @@ test('isolated PostgreSQL schema, API reads, linked write workflows and rollback
       scoped=true;
       edgeServer = createEdgeApp().listen(0,'127.0.0.1'); await once(edgeServer,'listening');
       const edgeBase = 'http://127.0.0.1:' + (edgeServer.address() as {port:number}).port + '/clinxel-api';
-      const health=await fetch(edgeBase+'/health');assert.equal(health.status,200);const healthBody=await health.json();assert.equal(healthBody.performanceVersion,1);assert.equal(healthBody.clinicalWorkflowVersion,13);assert.equal(healthBody.portalWorkflowVersion,2);assert.equal(healthBody.enterpriseVersion,2);assert.equal(healthBody.platformVersion,1);assert.equal(healthBody.platformWorklistVersion,1);
+      const health=await fetch(edgeBase+'/health');assert.equal(health.status,200);const healthBody=await health.json();assert.equal(healthBody.performanceVersion,1);assert.equal(healthBody.clinicalWorkflowVersion,13);assert.equal(healthBody.portalWorkflowVersion,2);assert.equal(healthBody.enterpriseVersion,2);assert.equal(healthBody.platformVersion,1);assert.equal(healthBody.platformWorklistVersion,1);assert.equal(healthBody.platformClinicalVersion,2);
       assert.equal((await fetch(edgeBase+'/api/users',{headers:{'x-user-id':'USR-01'}})).status,401);
       assert.equal((await fetch(edgeBase+'/api/users',{headers:{Authorization:'Bearer other-token'}})).status,401);
       assert.equal((await fetch(edgeBase+'/api/users',{headers:{Authorization:'Bearer staging-token',Origin:'https://example.org'}})).status,403);
@@ -235,13 +235,29 @@ test('isolated PostgreSQL schema, API reads, linked write workflows and rollback
       await platform(p1,'finance',undefined,404);
       await platform(p2,'crc',undefined,404);
       await platform(p1+'/subjects','crc',{site_id:siteB.id,code:'TEST'},423); // draft study
-      const form=await platform(p1+'/forms','dm',{code:'TESTFORM',visit_code:'V0',title:'Test baseline',source_ref:'Test §1',visit_day:0,fields:[{key:'test_value',label:'Test value',type:'number',required:true},{key:'height',label:'Height (cm)',type:'number',required:false},{key:'weight',label:'Weight (kg)',type:'number',required:false},{key:'bmi',label:'BMI',type:'bmi',height_key:'height',weight_key:'weight',required:false},{key:'lesions',label:'Lesions',type:'repeat',required:false,columns:[{key:'number',label:'Lesion',type:'number',required:true},{key:'location',label:'Location',type:'text',required:true}]}]});
+      const form=await platform(p1+'/forms','dm',{code:'TESTFORM',visit_code:'V0',title:'Test baseline',source_ref:'Test §1',visit_day:0,fields:[{key:'test_value',label:'Test value',type:'number',required:true},{key:'category',label:'Synthetic category',type:'select',required:false,options:['A','B']},{key:'height',label:'Height (cm)',type:'number',required:false},{key:'weight',label:'Weight (kg)',type:'number',required:false},{key:'bmi',label:'BMI',type:'bmi',height_key:'height',weight_key:'weight',required:false},{key:'lesions',label:'Lesions',type:'repeat',required:false,columns:[{key:'number',label:'Lesion',type:'number',required:true},{key:'location',label:'Location',type:'text',required:true}]}]});
       const followup=await platform(p1+'/forms','dm',{code:'FOLLOWUP',visit_code:'V1',visit_day:30,title:'Follow-up',source_ref:'Test §2',fields:[{key:'test_value',label:'Test value',type:'number',required:true}]});
       await platform(p1+'/control','sponsor',{action:'Activate',reason:'Test'},409);
       await platform(p1+'/forms/'+form.id+'/review','qa',{action:'Review',reason:'QA test'});
       await platform(p1+'/forms/'+form.id+'/review','sponsor',{action:'Publish',reason:'Publication test'});
       await platform(p1+'/forms/'+followup.id+'/review','qa',{action:'Review',reason:'QA test'});
       await platform(p1+'/forms/'+followup.id+'/review','sponsor',{action:'Publish',reason:'Publication test'});
+      const mappingPath=p1+'/analysis-mappings';
+      const mappingBody={form_id:form.id,field_key:'test_value',sap_ref:'Synthetic SAP v1 §2',label:'Synthetic numeric analysis'};
+      await platform(mappingPath,'crc',mappingBody,403);
+      await platform(mappingPath,'finance',undefined,404);
+      await platform(mappingPath,'sponsor',{...mappingBody,field_key:'lesions'},400);
+      const numericMapping=await platform(mappingPath,'sponsor',mappingBody);
+      const categoryMapping=await platform(mappingPath,'sponsor',{...mappingBody,field_key:'category',label:'Synthetic categorical analysis'});
+      await platform(mappingPath,'sponsor',mappingBody,409);
+      await platform(mappingPath+'/'+numericMapping.id+'/result','sponsor',undefined,404);
+      await platform(mappingPath+'/'+numericMapping.id+'/review','sponsor',{action:'Approve',reference:'Synthetic SAP approval'},400);
+      for(const m of [numericMapping,categoryMapping])await platform(mappingPath+'/'+m.id+'/review','sponsor',{action:'Approve',reference:'Synthetic external approval evidence',confirm:true});
+      assert.equal((await platform(mappingPath,'sponsor')).length,2);
+      assert.equal((await platform(mappingPath+'/'+numericMapping.id+'/result','sponsor')).suppressed,true);
+      await platform(mappingPath+'/'+numericMapping.id+'/result','crc',undefined,403);
+      await platform(mappingPath+'/'+numericMapping.id+'/result','finance',undefined,404);
+      await platform('/studies/'+st2.id+'/analysis-mappings/'+numericMapping.id+'/result','finance',undefined,404);
       await platform(p1+'/control','sponsor',{action:'Activate',reason:'Synthetic readiness'});
       await platform(p1+'/subjects','crc',{site_id:siteB.id,code:'TEST'},403);
       const subject=await platform(p1+'/subjects','crc',{site_id:siteA.id,code:'SUB-001'});
@@ -343,6 +359,35 @@ test('isolated PostgreSQL schema, API reads, linked write workflows and rollback
       await platform(p1+'/entries','crc',{subject_id:subject.id,form_id:form.id,data:{test_value:43},status:'Submitted',expectedRevision:attested.revision,reason:'Test denied'},423);
       assert.equal((await platform(p1,'sponsor')).stats.verified,2);
       assert.equal((await platform(p1,'sponsor')).subjects.length,0);
+      // Add known synthetic observations only to the isolated local PostgreSQL fixture.
+      // Ten verified subjects, plus an unverified and an unresolved-query entry, and one screen failure.
+      await pg.query(`INSERT INTO clinxel_platform.subjects(id,study_id,site_id,code,status,created_by,enrolled_at)
+        SELECT 'analysis-fixture-'||n,$1,$2,'ANALYSIS-'||n,CASE WHEN n=13 THEN 'Screen Failure' ELSE 'Completed' END,$3,now()
+        FROM generate_series(1,13) n`,[st1.id,siteA.id,crc]);
+      await pg.query(`INSERT INTO clinxel_platform.entries(id,study_id,site_id,subject_id,form_id,data,status,verified,created_by)
+        SELECT 'analysis-entry-'||n,$1,$2,'analysis-fixture-'||n,$3,jsonb_build_object('test_value',n*10,'category',CASE WHEN n<=5 THEN 'A' ELSE 'B' END),'Attested',n<>11,$4
+        FROM generate_series(1,13) n`,[st1.id,siteA.id,form.id,crc]);
+      await pg.query(`INSERT INTO clinxel_platform.queries(id,study_id,site_id,entry_id,field_key,description,status,created_by)
+        VALUES('analysis-query',$1,$2,'analysis-entry-12','test_value','Synthetic unresolved query','Open',$3)`,[st1.id,siteA.id,cra]);
+      const mapped=await platform(mappingPath+'/'+numericMapping.id+'/result','sponsor');
+      assert.equal(mapped.cohort,13);assert.equal(mapped.observed,11);assert.equal(mapped.unavailable,2);assert.equal(mapped.summary.mean,53.82);assert.equal(mapped.summary.median,50);
+      assert.equal(mapped.suppressed,false);assert.ok(!JSON.stringify(mapped).includes('analysis-fixture'));
+      const categories=await platform(mappingPath+'/'+categoryMapping.id+'/result','sponsor');
+      assert.deepEqual(categories.summary,[{category:'A',count:5},{category:'B',count:5}]);assert.equal(categories.observed,10);
+      await pg.query(`UPDATE clinxel_platform.entries SET data=jsonb_set(data,'{category}','"A"') WHERE id='analysis-entry-6'`);
+      assert.equal((await platform(mappingPath+'/'+categoryMapping.id+'/result','sponsor')).suppressed,true);
+      await platform(mappingPath+'/'+categoryMapping.id+'/review','sponsor',{action:'Retire',reference:'Locked change'},423);
+      await platform(p1+'/entries/analysis-entry-1','sponsor',undefined,404);
+      // Test the DB-side authorization even if the API route guard were accidentally bypassed.
+      await pg.exec('BEGIN; SET LOCAL ROLE clinxel_edge_runtime');
+      try{
+        await pg.query("SELECT set_config('clinxel.actor_id',$1,true)",[finance]);
+        assert.equal((await pg.query('SELECT clinxel_platform.analysis_result($1,$2) AS result',[st1.id,numericMapping.id])).rows[0].result,null);
+        await pg.query("SELECT set_config('clinxel.actor_id',$1,true)",[sponsor]);
+        assert.equal((await pg.query('SELECT count(*)::int AS n FROM clinxel_platform.entries WHERE study_id=$1',[st1.id])).rows[0].n,0);
+        assert.equal((await pg.query('SELECT clinxel_platform.analysis_result($1,$2) AS result',[st2.id,numericMapping.id])).rows[0].result,null);
+      }finally{await pg.exec('ROLLBACK')}
+
       assert.equal((await edgeApi('/sites','dm')).length,0,'Ungrouped central staff must never inherit study-wide data');
       const mainCro=await edgeApi('/access/cros','staging',{code:'MAIN-TEST',name:'Synthetic main CRO'},201);
       await edgeApi('/access/cros/'+mainCro.id+'/sites','staging',{siteIds:[site.id,site2.id],reason:'Synthetic full study delegation'});
