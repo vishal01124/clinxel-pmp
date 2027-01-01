@@ -108,7 +108,7 @@ export const Layout: React.FC<LayoutProps> = ({
             </div>
             <div>
               <h1 className="text-sm font-bold tracking-tight text-white leading-tight">
-                Lotus Solution
+                VILOKZENT
               </h1>
               <p className="text-[11px] text-teal-300 font-medium">Clinexel-PMP-001 v2.0</p>
             </div>

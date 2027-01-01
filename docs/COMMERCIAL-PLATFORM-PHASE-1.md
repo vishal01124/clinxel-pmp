@@ -1,0 +1,16 @@
+# VILOKZENT — commercial platform, phase 1
+
+## Access
+- Existing PMP-001 and the independent multi-study workspace remain separate. No migration or copying of clinical data is performed.
+- On the login screen, select **Multi-study platform → Platform Owner** and authenticate with the existing configured platform operator account. Only that verified identity can change subscription settings and respond to support tickets. A second owner account is NOT automatically granted. Sponsor Admin is a separate company-scoped role.
+- Register a sponsor under Organization directory. Add its Sponsor Admin account. New sponsors start with Trial / Suspended; use Master Admin → Manage subscription to activate. Existing companies without a commercial record retain Standard / Active and no expiry.
+- Plan names are labels, not automatic pricing, quotas or payment integration. Expiry is inclusive in UTC. Suspended and expired companies cannot create new studies, budgets/invoices, eTMF records or statistical mappings. Optional module flags restrict creation of the respective type. Existing study access, safety, EDC, monitoring, regulatory records, past documents, data exports and audit remain governed by their original permissions.
+- Sponsor Admin can upload a PNG/JPEG logo (100 KB max), set name and accent, and create support tickets. Branding appears within that company's independent study header, not on another company's workspace or public login. Owner can respond to technical tickets. No clinical data or credentials should be included in support tickets.
+- Owner dashboard shows actual organization, independent study and active delegated user counts and support-ticket counts. API reachability is not full infrastructure observability. Usage is not billing-grade metering; storage, CPU, quotas, payment system and automatic invoices are not implemented.
+- Commercial events capture subscription, branding and ticket state changes; reason and revision checks protect stale updates. Existing clinical audit remains separate. Owner and sponsor administration are scoped by backend authorization and row-level policies; audit events have no runtime update/delete privilege.
+
+## Verification
+Local isolated PostgreSQL-compatible tests cover manual activation, expiry, stale revisions, module flags, cross-company authorization, branding, ticket state and preservation of existing clinical work. The tests use synthetic data. Deployment applies additive schema changes through the existing CLINXEL-specific workflow; health version reports platformCommercialVersion 1.
+
+## Limitations and next steps
+Staging only. Separate account provisioning for the other founder after identity verification and security review, scalable pagination/usage metering, full storage/server observability, independent computerized system validation, production MFA, backup/restore verification and live role-based UAT are required before clinical production. Later roadmap: visual CRF designer, AI protocol extraction with human approval, licensed medical coding, risk-based monitoring, coding/medical writing, randomization/drug accountability and laboratory integration. Do not advertise the staging platform as validated or compliant.

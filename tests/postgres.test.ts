@@ -196,7 +196,7 @@ test('isolated PostgreSQL schema, API reads, linked write workflows and rollback
       scoped=true;
       edgeServer = createEdgeApp().listen(0,'127.0.0.1'); await once(edgeServer,'listening');
       const edgeBase = 'http://127.0.0.1:' + (edgeServer.address() as {port:number}).port + '/clinxel-api';
-      const health=await fetch(edgeBase+'/health');assert.equal(health.status,200);const healthBody=await health.json();assert.equal(healthBody.performanceVersion,1);assert.equal(healthBody.clinicalWorkflowVersion,14);assert.equal(healthBody.portalWorkflowVersion,3);assert.equal(healthBody.enterpriseVersion,2);assert.equal(healthBody.platformVersion,1);assert.equal(healthBody.platformWorklistVersion,1);assert.equal(healthBody.platformClinicalVersion,4);
+      const health=await fetch(edgeBase+'/health');assert.equal(health.status,200);const healthBody=await health.json();assert.equal(healthBody.performanceVersion,1);assert.equal(healthBody.clinicalWorkflowVersion,14);assert.equal(healthBody.portalWorkflowVersion,3);assert.equal(healthBody.enterpriseVersion,2);assert.equal(healthBody.platformVersion,1);assert.equal(healthBody.platformWorklistVersion,1);assert.equal(healthBody.platformClinicalVersion,4);assert.equal(healthBody.platformCommercialVersion,1);
       assert.equal((await fetch(edgeBase+'/api/users',{headers:{'x-user-id':'USR-01'}})).status,401);
       assert.equal((await fetch(edgeBase+'/api/users',{headers:{Authorization:'Bearer other-token'}})).status,401);
       assert.equal((await fetch(edgeBase+'/api/users',{headers:{Authorization:'Bearer staging-token',Origin:'https://example.org'}})).status,403);
@@ -222,9 +222,48 @@ test('isolated PostgreSQL schema, API reads, linked write workflows and rollback
       await platform('/companies/'+c2.id+'/members','staging',{...auth(finance,'Sponsor B'),role:'Sponsor Admin'});
       const cro1=await platform('/companies','sponsor',{kind:'CRO',owner_sponsor_id:c1.id,code:'CRO-A',name:'Synthetic CRO A'});
       const definition={code:'TEST-001',title:'Synthetic study',protocol_version:'1.0',protocol_reference:'Test protocol',target:10};
+      assert.ok((await platform('/session?portal=owner','staging')).operator);
+      await platform('/session?portal=owner','sponsor',undefined,403);
+      const activateSubscription={plan:'Standard',state:'Active',expires_on:'2099-12-31',finance_enabled:true,etmf_enabled:true,analysis_enabled:true,expectedRevision:1,reason:'Synthetic manual approval'};
+      await platform('/commercial','crc',undefined,403);
+      await platform('/studies','sponsor',{...definition,sponsor_id:c1.id},423);
+      await platform('/commercial/'+c1.id+'/subscription','sponsor',activateSubscription,403);
+      await platform('/commercial/'+c1.id+'/subscription','finance',activateSubscription,403);
+      await platform('/commercial/'+c1.id+'/subscription','staging',activateSubscription);
+      await platform('/commercial/'+c2.id+'/subscription','staging',activateSubscription);
+      await platform('/commercial/'+c1.id+'/subscription','staging',activateSubscription,409);
+      assert.deepEqual((await platform('/commercial','sponsor')).companies.map((r:any)=>r.id),[c1.id]);
+      assert.equal((await platform('/commercial','staging')).companies.length,2);
+      const brandBody={display_name:'Synthetic sponsor brand',accent:'#155E75',expectedRevision:0,reason:'Synthetic branding review'};
+      await platform('/commercial/'+c1.id+'/branding','finance',brandBody,403);
+      await platform('/commercial/'+c1.id+'/branding','sponsor',{...brandBody,logo:'data:image/svg+xml;base64,AAAA'},400);
+      await platform('/commercial/'+c1.id+'/branding','sponsor',brandBody);
+      await platform('/commercial/'+c1.id+'/branding','sponsor',brandBody,409);
+      const support={subject:'Synthetic test ticket',details:'Technical test without any clinical data',priority:'High',confirmNoPatientData:true};
+      await platform('/commercial/'+c1.id+'/support','finance',support,403);
+      await platform('/commercial/'+c1.id+'/support','sponsor',{...support,confirmNoPatientData:false},400);
+      const ticket=await platform('/commercial/'+c1.id+'/support','sponsor',support);
+      assert.equal((await platform('/commercial','finance')).tickets.length,0);
+      await platform('/commercial/'+c1.id+'/support/'+ticket.id,'sponsor',{status:'Resolved',resolution:'Test response',expectedRevision:1},403);
+      await platform('/commercial/'+c1.id+'/support/'+ticket.id,'staging',{status:'Resolved',resolution:'Test response',expectedRevision:1});
+      assert.equal((await platform('/commercial','sponsor')).tickets[0].status,'Resolved');
+      await platform('/commercial/'+c1.id+'/support/'+ticket.id,'staging',{status:'Open',resolution:'Stale response',expectedRevision:1},409);
+      await platform('/commercial/'+c1.id+'/subscription','staging',{...activateSubscription,expectedRevision:2,expires_on:'2000-01-01'});
+      assert.equal((await platform('/commercial','sponsor')).companies[0].subscription.effective_state,'Expired');
+      await platform('/studies','sponsor',{...definition,sponsor_id:c1.id},423);
+      await platform('/commercial/'+c1.id+'/subscription','staging',{...activateSubscription,expectedRevision:3});
+
       const st1=await platform('/studies','sponsor',{...definition,sponsor_id:c1.id});
       const st2=await platform('/studies','finance',{...definition,sponsor_id:c2.id});
       const p1='/studies/'+st1.id,p2='/studies/'+st2.id;
+      assert.equal((await platform(p1+'?view=overview','sponsor')).branding.display_name,'Synthetic sponsor brand');
+      assert.equal((await platform(p2+'?view=overview','finance')).branding.display_name,'');
+      await platform('/commercial/'+c1.id+'/subscription','staging',{...activateSubscription,expectedRevision:4,finance_enabled:false,etmf_enabled:false,analysis_enabled:false});
+      await platform(p1+'/operations','sponsor',{kind:'budget',title:'Budget blocked',reference:'Synthetic',details:'Test',amount:10,currency:'INR'},423);
+      await platform(p1+'/operations','sponsor',{kind:'etmf',title:'Document blocked',reference:'Synthetic',details:'Test'},423);
+      await platform(p1+'/analysis-mappings','sponsor',{},423);
+      await platform('/commercial/'+c1.id+'/subscription','staging',{...activateSubscription,expectedRevision:5});
+
       await platform(p1+'/title','finance',{title:'Forbidden',expectedTitle:definition.title,reason:'Test scope'},404);
       await platform(p1+'/title','sponsor',{title:'Synthetic renamed study',expectedTitle:definition.title,reason:'Synthetic name update'});
       assert.equal((await platform(p1,'sponsor')).study.title,'Synthetic renamed study');
@@ -306,7 +345,11 @@ test('isolated PostgreSQL schema, API reads, linked write workflows and rollback
       await platform('/studies/'+st2.id+'/analysis-mappings/'+numericMapping.id+'/result','finance',undefined,404);
       await platform(p1+'/control','sponsor',{action:'Activate',reason:'Synthetic readiness'});
       await platform(p1+'/subjects','crc',{site_id:siteB.id,code:'TEST'},403);
-      const subject=await platform(p1+'/subjects','crc',{site_id:siteA.id,code:'SUB-001'});
+      await platform('/commercial/'+c1.id+'/subscription','staging',{...activateSubscription,expectedRevision:6,state:'Suspended'});
+      assert.equal((await platform(p1+'?view=overview','crc')).subscription.effective_state,'Suspended');
+      assert.equal((await platform(p1+'?view=overview','crc')).branding.display_name,'Synthetic sponsor brand');
+      const subject=await platform(p1+'/subjects','crc',{site_id:siteA.id,code:'SUB-001'}); // Existing clinical workflow continues during commercial suspension
+      await platform('/commercial/'+c1.id+'/subscription','staging',{...activateSubscription,expectedRevision:7});
       const subject2=await platform(p1+'/subjects','crc',{site_id:siteA.id,code:'PAGE-SECOND'});
       await platform(p1+'/subjects/'+subject2.id+'/status','crc',{status:'Screen Failure',reason:'Synthetic pagination case'});
       const list1=await platform(p1+'/subjects?page=1&limit=1','crc'),list2=await platform(p1+'/subjects?page=2&limit=1','crc');
@@ -436,7 +479,15 @@ test('isolated PostgreSQL schema, API reads, linked write workflows and rollback
       try{
         await pg.query("SELECT set_config('clinxel.actor_id',$1,true)",[finance]);
         assert.equal((await pg.query('SELECT clinxel_platform.analysis_result($1,$2) AS result',[st1.id,numericMapping.id])).rows[0].result,null);
+        // Finance has an explicit site role in sponsor A by this point: branding and effective subscription are visible, not sponsor support.
+        assert.equal((await pg.query('SELECT count(*)::int AS n FROM clinxel_platform.commercial_settings WHERE company_id=$1',[c1.id])).rows[0].n,1);
+        assert.equal((await pg.query('SELECT count(*)::int AS n FROM clinxel_platform.company_branding WHERE company_id=$1',[c1.id])).rows[0].n,1);
+        assert.equal((await pg.query('SELECT count(*)::int AS n FROM clinxel_platform.support_tickets WHERE company_id=$1',[c1.id])).rows[0].n,0);
+        await pg.query("SELECT set_config('clinxel.actor_id',$1,true)",[crc]);
+        assert.equal((await pg.query('SELECT count(*)::int AS n FROM clinxel_platform.commercial_settings WHERE company_id=$1',[c2.id])).rows[0].n,0);
+        assert.equal((await pg.query('SELECT count(*)::int AS n FROM clinxel_platform.company_branding WHERE company_id=$1',[c2.id])).rows[0].n,0);
         await pg.query("SELECT set_config('clinxel.actor_id',$1,true)",[sponsor]);
+        assert.equal((await pg.query("UPDATE clinxel_platform.commercial_settings SET state='Suspended' WHERE company_id=$1 RETURNING company_id",[c1.id])).rows.length,0);
         assert.equal((await pg.query('SELECT count(*)::int AS n FROM clinxel_platform.entries WHERE study_id=$1',[st1.id])).rows[0].n,0);
         assert.equal((await pg.query('SELECT clinxel_platform.analysis_result($1,$2) AS result',[st2.id,numericMapping.id])).rows[0].result,null);
       }finally{await pg.exec('ROLLBACK')}

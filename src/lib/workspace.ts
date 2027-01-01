@@ -15,5 +15,5 @@ export const ROLE_LABEL:Record<string,string> = {'Clinical Research Coordinator'
 export const SITE_ROLES=['Clinical Research Coordinator','Clinical Research Associate','Principal Investigator','Medical Monitor'];
 export const SINGLE_SITE_ROLES=['Clinical Research Coordinator','Principal Investigator'];
 
-export type Portal='site'|'cro'|'sponsor';
+export type Portal='site'|'cro'|'sponsor'|'owner';
 export const portalForRole=(role:string):Portal|null=>['Principal Investigator','Clinical Research Coordinator'].includes(role)?'site':['System Administrator','Sponsor'].includes(role)?'sponsor':Object.prototype.hasOwnProperty.call(ROLE_NAV,role)?'cro':null;

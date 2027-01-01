@@ -41,8 +41,8 @@ async function profile(a:Actor){
  const grants=await all('study_users','user_id=? AND active AND valid_to>=CURRENT_DATE',[a.id]);
  need(op(a)||companies.length||grants.length,'No platform delegation. Ask your sponsor administrator.',403);
  const first=companies[0]||grants[0];
- const portals=[...new Set([...(op(a)||companies.length?['sponsor']:[]),...grants.map(x=>editors.includes(String(x.role))?'site':'cro')])];
- return {currentUser:{id:a.id,full_name:first?.full_name||'Platform administrator',email:first?.email||'',role:op(a)?'System Administrator':companies.length?'Sponsor':editors.includes(String(first?.role))?'Clinical Research Coordinator':'Clinical Research Associate',organization:'Lotus Solution',passwordChangeRequired:a.passwordChangeRequired},users:[],portals,operator:op(a),memberships:companies,grants};
+ const portals=[...new Set([...(op(a)?['owner']:[]),...(op(a)||companies.length?['sponsor']:[]),...grants.map(x=>editors.includes(String(x.role))?'site':'cro')])];
+ return {currentUser:{id:a.id,full_name:first?.full_name||'Platform administrator',email:first?.email||'',role:op(a)?'System Administrator':companies.length?'Sponsor':editors.includes(String(first?.role))?'Clinical Research Coordinator':'Clinical Research Associate',organization:'VILOKZENT',passwordChangeRequired:a.passwordChangeRequired},users:[],portals,operator:op(a),memberships:companies,grants};
 }
 platformRouter.get('/session',endpoint(async(a,req)=>{const p=await profile(a);if(req.query.portal)need(p.portals.includes(String(req.query.portal)),'This account belongs to a different portal.');return p},true));
 const authBase='https://'+CLINXEL_PROJECT_REF+'.supabase.co/auth/v1';
@@ -70,6 +70,83 @@ platformRouter.post('/password',endpoint(async(a,req)=>{
  const response=await fetch(authBase+'/admin/users/'+a.id,{method:'PUT',headers:secretHeaders(),body:JSON.stringify({password,app_metadata:{clinxel_password_change_required:false,clinxel_credential_epoch:id()}}),signal:AbortSignal.timeout(15000),redirect:'error'});
  need(response.ok,'Password change not confirmed.',409);return {ok:true};
 },true));
+// Commercial controls are deliberately separate from treatment, audit and existing clinical record access.
+const defaultCommercial={plan:'Standard',state:'Active',expires_on:null,finance_enabled:true,etmf_enabled:true,analysis_enabled:true,revision:0};
+const defaultBranding={display_name:'',accent:'#0F766E',logo:null,revision:0};
+async function commercialLock(cid:string){await db().prepare("SELECT pg_advisory_xact_lock(hashtextextended(?,1))").get(cid)}
+async function settings(cid:string){
+ const row=await db().prepare('SELECT company_id,plan,state,expires_on::text AS expires_on,finance_enabled,etmf_enabled,analysis_enabled,revision FROM '+S+'commercial_settings WHERE company_id=?').get(cid);
+ const config={...defaultCommercial,...row};
+ return {...config,effective_state:config.state==='Suspended'?'Suspended':config.expires_on&&String(config.expires_on)<day()?'Expired':'Active'};
+}
+async function branding(cid:string){return {...defaultBranding,...await db().prepare('SELECT display_name,accent,logo,revision FROM '+S+'company_branding WHERE company_id=?').get(cid)}}
+async function commercialEvent(a:Actor,cid:string,action:string,entity:string,reason:string,changes:Record<string,unknown>={}){
+ await db().prepare('INSERT INTO '+S+'commercial_events(id,company_id,actor_id,action,entity_id,reason,changes) VALUES (?,?,?,?,?,?,?::jsonb)').run(id(),cid,a.id,action,entity,reason,JSON.stringify(changes));
+}
+async function sponsorCompany(cid:string){need(await one('companies',"id=? AND kind='Sponsor'",cid),'Sponsor not found.',404)}
+async function commercialGate(cid:string,flag?:'finance_enabled'|'etmf_enabled'|'analysis_enabled'){
+ await commercialLock(cid);const c=await settings(cid);
+ need(c.effective_state==='Active','Subscription is '+c.effective_state.toLowerCase()+'. Contact the platform owner for new-study or optional-module access.',423);
+ if(flag)need(c[flag],'This optional module is disabled for new records. Existing records remain accessible.',423);
+}
+platformRouter.get('/commercial',endpoint(async(a)=>{
+ const own=op(a);const p=await profile(a);const allowed=p.memberships.filter(x=>x.role==='Sponsor Admin').map(x=>x.company_id);
+ need(own||allowed.length>0);
+ const companies=(await all('companies',"kind='Sponsor'",[],'name')).filter(c=>own||allowed.includes(c.id));
+ const rows=await Promise.all(companies.map(async c=>{
+  const cid=String(c.id);
+  const usage=await db().prepare(`SELECT
+   (SELECT count(*)::int FROM ${S}studies WHERE sponsor_id=?) AS studies,
+   (SELECT count(*)::int FROM ${S}studies WHERE sponsor_id=? AND status='Active') AS active_studies,
+   (SELECT count(*)::int FROM ${S}companies WHERE owner_sponsor_id=? AND kind='CRO') AS cros,
+   (SELECT count(*)::int FROM (SELECT user_id FROM ${S}company_users WHERE company_id=? AND active UNION SELECT user_id FROM ${S}study_users WHERE sponsor_id=? AND active AND valid_to>=CURRENT_DATE) AS members) AS delegated_users`).get(cid,cid,cid,cid,cid);
+  return {id:cid,name:c.name,code:c.code,subscription:await settings(cid),branding:await branding(cid),usage};
+ }));
+ const tickets=(await all('support_tickets','true',[],'updated_at DESC')).filter(t=>own||allowed.includes(t.company_id));
+ const events=(await all('commercial_events','true',[],'created_at DESC')).filter(t=>own||allowed.includes(t.company_id)).slice(0,100);
+ return {owner:own,companies:rows,tickets,events,checkedAt:new Date().toISOString()};
+}));
+platformRouter.post('/commercial/:id/subscription',endpoint(async(a,req)=>{
+ need(op(a),'Platform owner required.');const cid=String(req.params.id),b=req.body||{};await sponsorCompany(cid);await commercialLock(cid);
+ const prev=await settings(cid),plan=b.plan,state=b.state,expiry=b.expires_on||null,reason=txt(b.reason,500);
+ need(['Trial','Standard','Enterprise'].includes(plan)&&['Active','Suspended'].includes(state)&&(!expiry||date(expiry))&&reason&&['finance_enabled','etmf_enabled','analysis_enabled'].every(k=>typeof b[k]==='boolean'),'Plan, state, valid expiry, module flags and reason required.',400);
+ need(b.expectedRevision===prev.revision,'Subscription changed. Refresh and try again.',409);
+ const args=[plan,state,expiry,b.finance_enabled,b.etmf_enabled,b.analysis_enabled,a.id];
+ if(prev.revision===0)await db().prepare('INSERT INTO '+S+'commercial_settings(company_id,plan,state,expires_on,finance_enabled,etmf_enabled,analysis_enabled,updated_by) VALUES (?,?,?,?,?,?,?,?)').run(cid,...args);
+ else await db().prepare('UPDATE '+S+'commercial_settings SET plan=?,state=?,expires_on=?,finance_enabled=?,etmf_enabled=?,analysis_enabled=?,updated_by=?,revision=revision+1,updated_at=now() WHERE company_id=?').run(...args,cid);
+ const next=await settings(cid);await commercialEvent(a,cid,'SUBSCRIPTION_UPDATED',cid,reason,{previous:prev,next});return next;
+}));
+platformRouter.post('/commercial/:id/branding',endpoint(async(a,req)=>{
+ const cid=String(req.params.id),b=req.body||{};need(op(a)||await can('company_admin',cid));await sponsorCompany(cid);await commercialLock(cid);
+ const prev=await branding(cid),name=txt(b.display_name,120),accent=txt(b.accent,7),reason=txt(b.reason,500);
+ need(name&&/^#[0-9A-Fa-f]{6}$/.test(accent)&&reason,'Display name, hex brand color and reason required.',400);need(b.expectedRevision===prev.revision,'Brand changed. Refresh and try again.',409);
+ let logo=prev.logo;
+ if(b.removeLogo===true)logo=null;
+ else if(b.logo!==undefined){
+  need(typeof b.logo==='string'&&b.logo.length<=140000&&/^data:image\/(png|jpeg);base64,[A-Za-z0-9+/]+={0,2}$/.test(b.logo),'PNG/JPEG logo only, max 100 KB.',400);
+  const [kind,encoded]=b.logo.split(','),bytes=Buffer.from(encoded,'base64');
+  need(bytes.length<=100000&&bytes.length>=12&&(kind.includes('png')?bytes.subarray(0,8).toString('hex')==='89504e470d0a1a0a':bytes.subarray(0,3).toString('hex')==='ffd8ff'),'Invalid logo image.',400);
+  logo=b.logo;
+ }
+ if(prev.revision===0)await db().prepare('INSERT INTO '+S+'company_branding(company_id,display_name,accent,logo,updated_by) VALUES (?,?,?,?,?)').run(cid,name,accent,logo,a.id);
+ else await db().prepare('UPDATE '+S+'company_branding SET display_name=?,accent=?,logo=?,updated_by=?,revision=revision+1,updated_at=now() WHERE company_id=?').run(name,accent,logo,a.id,cid);
+ await commercialEvent(a,cid,'BRANDING_UPDATED',cid,reason,{previous:{display_name:prev.display_name,accent:prev.accent,has_logo:!!prev.logo},next:{display_name:name,accent,has_logo:!!logo}});
+ return branding(cid);
+}));
+platformRouter.post('/commercial/:id/support',endpoint(async(a,req)=>{
+ const cid=String(req.params.id),b=req.body||{};need(await can('company_admin',cid));await sponsorCompany(cid);
+ const subject=txt(b.subject,120),details=txt(b.details,1500),priority=b.priority;need(subject&&details&&['Normal','High','Urgent'].includes(priority)&&b.confirmNoPatientData===true,'Subject, details, priority and no-patient-data confirmation required.',400);
+ const ticket=id();await db().prepare('INSERT INTO '+S+'support_tickets(id,company_id,subject,details,priority,created_by) VALUES (?,?,?,?,?,?)').run(ticket,cid,subject,details,priority,a.id);
+ await commercialEvent(a,cid,'SUPPORT_CREATED',ticket,'Support ticket created',{priority});return {id:ticket};
+}));
+platformRouter.post('/commercial/:id/support/:ticket',endpoint(async(a,req)=>{
+ need(op(a),'Platform owner required.');const cid=String(req.params.id),ticket=String(req.params.ticket),b=req.body||{};await sponsorCompany(cid);
+ const previous=await one('support_tickets','company_id=? AND id=? FOR UPDATE',cid,ticket);need(previous,'Ticket not found.',404);
+ const status=b.status,resolution=txt(b.resolution,1500);need(['Open','In progress','Resolved'].includes(status)&&resolution,'Status and support response required.',400);
+ need(b.expectedRevision===previous.revision,'Ticket changed. Refresh and try again.',409);
+ await db().prepare('UPDATE '+S+'support_tickets SET status=?,resolution=?,revision=revision+1,updated_at=now() WHERE id=? AND company_id=?').run(status,resolution,ticket,cid);
+ await commercialEvent(a,cid,'SUPPORT_UPDATED',ticket,'Support status updated',{previous:previous.status,next:status});return {ok:true};
+}));
 platformRouter.get('/portfolio',endpoint(async(a)=>{const p=await profile(a);return {profile:p,companies:await all('companies','true',[],'name'),studies:await all('studies','true',[],'created_at DESC'),companyUsers:await db().prepare('SELECT * FROM '+S+'managed_company_users() ORDER BY full_name LIMIT 500').all(),credentialEvents:await db().prepare('SELECT * FROM '+S+'managed_credential_events()').all()}}));
 platformRouter.post('/companies',endpoint(async(a,req)=>{
  const b=req.body||{},kind=b.kind,companyCode=code(b.code),name=txt(b.name,160),owner=txt(b.owner_sponsor_id,36)||null;
@@ -77,7 +154,7 @@ platformRouter.post('/companies',endpoint(async(a,req)=>{
  need(kind==='Sponsor'?op(a)&&!owner:owner&&(op(a)||await can('company_admin',owner)),'Only platform admin creates sponsors; a Sponsor Admin creates its CRO.');
  if(owner)need((await one('companies','id=? AND kind=?',owner,'Sponsor')),'Sponsor not found.',404);
  need(!await one('companies',kind==='Sponsor'?"kind='Sponsor' AND code=?":"kind='CRO' AND owner_sponsor_id=? AND code=?",...(kind==='Sponsor'?[companyCode]:[owner,companyCode])),'Company code already exists for this organization.',409);
- const cid=id();await db().prepare('INSERT INTO '+S+'companies(id,code,name,kind,owner_sponsor_id,created_by) VALUES (?,?,?,?,?,?)').run(cid,companyCode,name,kind,owner,a.id);return {id:cid};
+ const cid=id();await db().prepare('INSERT INTO '+S+'companies(id,code,name,kind,owner_sponsor_id,created_by) VALUES (?,?,?,?,?,?)').run(cid,companyCode,name,kind,owner,a.id);if(kind==='Sponsor'){await db().prepare("INSERT INTO "+S+"commercial_settings(company_id,plan,state,updated_by) VALUES (?,'Trial','Suspended',?)").run(cid,a.id);await commercialEvent(a,cid,'SPONSOR_REGISTERED',cid,'New sponsor pending manual activation');}return {id:cid};
 }));
 platformRouter.post('/companies/:id/members',endpoint(async(a,req)=>{
  const cid=String(req.params.id),b=req.body||{},role=b.role;need(op(a)||await can('company_admin',cid));
@@ -96,7 +173,7 @@ platformRouter.post('/companies/:id/members/:user/status',endpoint(async(a,req)=
 platformRouter.post('/studies',endpoint(async(a,req)=>{
  const b=req.body||{},company=txt(b.sponsor_id,36),c=code(b.code),title=txt(b.title,160),version=txt(b.protocol_version,40),ref=txt(b.protocol_reference,200);
  need(await can('company_admin',company),'Sponsor Admin required.');need(c&&title&&version&&ref&&whole(b.target),'Complete study code, title, approved protocol reference/version and target.',400);
- need(!await one('studies','sponsor_id=? AND code=?',company,c),'Study code already exists for this company.',409);
+ await commercialGate(company);need(!await one('studies','sponsor_id=? AND code=?',company,c),'Study code already exists for this company.',409);
  const studyId=id();await db().prepare('INSERT INTO '+S+'studies(id,sponsor_id,code,title,protocol_version,protocol_reference,target,created_by) VALUES (?,?,?,?,?,?,?,?)').run(studyId,company,c,title,version,ref,Number(b.target),a.id);
  await log(a,studyId,null,'CREATE_STUDY',studyId,ref);return {id:studyId};
 }));
@@ -127,6 +204,7 @@ platformRouter.post('/studies/:id/cros',endpoint(async(a,req)=>{
  platformRouter.post('/studies/:id/analysis-mappings',endpoint(async(a,req)=>{
  const sid=String(req.params.id),st=await study(sid,true),b=req.body||{};need(await admin(sid));
  need(['Draft','Active'].includes(String(st.status)),'Study locked.',423);
+ await commercialGate(String(st.sponsor_id),'analysis_enabled');
  const fid=txt(b.form_id,36),key=txt(b.field_key,40),sap=txt(b.sap_ref,200),label=txt(b.label,120);
  const f=await one('forms',"study_id=? AND id=? AND status='Published'",sid,fid);
  const field=Array.isArray(f?.definition)?f.definition.find((x:any)=>x.key===key):null;
@@ -164,6 +242,7 @@ platformRouter.post('/studies/:id/cros',endpoint(async(a,req)=>{
  }));
 platformRouter.get('/studies/:id',endpoint(async(a,req)=>{
  const sid=String(req.params.id),st=await study(sid);
+ const brand=await branding(String(st.sponsor_id)),subscription=await settings(String(st.sponsor_id));
  const isAdmin=await admin(sid),sponsor=await can('sponsor_view',sid),grants=await all('study_users','study_id=? AND user_id=? AND active AND valid_to>=CURRENT_DATE',[sid,a.id]);
  const sites=await all('sites','study_id=?',[sid],'code'),forms=await all('forms','study_id=?',[sid],'code,version DESC');
  const stats=await db().prepare('SELECT count(*)::int AS screened,count(*) FILTER(WHERE status IN (\'Enrolled\',\'Completed\',\'Withdrawn\'))::int AS enrolled,COALESCE(sum(submitted_count),0)::int AS submitted,COALESCE(sum(verified_count),0)::int AS verified,COALESCE(sum(sdv_count),0)::int AS sdv,COALESCE(sum(open_queries),0)::int AS queries FROM '+S+'subjects WHERE study_id=?').get(sid);
@@ -177,12 +256,12 @@ platformRouter.get('/studies/:id',endpoint(async(a,req)=>{
  const availableCros=sponsor?await all('companies',"kind='CRO' AND owner_sponsor_id=?",[st.sponsor_id],'name'):[];
  const croLinks=sponsor?await all('study_cros','study_id=?',[sid]):[];
  const studyCros=availableCros.filter(c=>croLinks.some(link=>link.cro_id===c.id));
- if(req.query.view==='overview')return {study:st,isAdmin,sponsor,grants,sites,forms,members,availableCros,studyCros,stats,siteStats,operationsStats,overdue,trend,breakdown,finance};
+ if(req.query.view==='overview')return {study:st,branding:brand,subscription,isAdmin,sponsor,grants,sites,forms,members,availableCros,studyCros,stats,siteStats,operationsStats,overdue,trend,breakdown,finance};
  const operations=await db().prepare('SELECT id,study_id,site_id,title,kind,reference,details,due_date,status,revision,amount,currency,paid_at,payment_reference,file_name,file_hash,created_by,updated_at FROM '+S+'operations WHERE study_id=? ORDER BY updated_at DESC LIMIT 500').all(sid);
  const subjects=sponsor?[]:await db().prepare('SELECT id,study_id,site_id,code,status,submitted_count,verified_count,open_queries,created_at FROM '+S+'subjects WHERE study_id=? ORDER BY created_at DESC LIMIT 500').all(sid);
  const entries=sponsor?[]:await db().prepare('SELECT id,study_id,site_id,subject_id,form_id,revision,status,verified,updated_at FROM '+S+'entries WHERE study_id=? ORDER BY updated_at DESC LIMIT 1000').all(sid);
  const queries=sponsor?[]:await all('queries','study_id=?',[sid],'updated_at DESC');
- return {study:st,isAdmin,sponsor,grants,sites,forms,subjects,entries,queries,operations,members,availableCros,studyCros,stats,siteStats,operationsStats,overdue,trend,breakdown,finance,audit:await db().prepare('SELECT '+auditProjection(sponsor)+' FROM '+S+'audit WHERE study_id=? ORDER BY created_at DESC,id LIMIT 100').all(sid)};
+ return {study:st,branding:brand,subscription,isAdmin,sponsor,grants,sites,forms,subjects,entries,queries,operations,members,availableCros,studyCros,stats,siteStats,operationsStats,overdue,trend,breakdown,finance,audit:await db().prepare('SELECT '+auditProjection(sponsor)+' FROM '+S+'audit WHERE study_id=? ORDER BY created_at DESC,id LIMIT 100').all(sid)};
 }));
 
 const subjectCols='id,study_id,site_id,code,status,submitted_count,verified_count,open_queries,created_at,enrolled_at';
@@ -408,6 +487,7 @@ platformRouter.post('/studies/:id/operations',endpoint(async(a,req)=>{
  need(['task','milestone','training','regulatory','budget','invoice','etmf','validation','amendment','deviation','safety'].includes(kind)&&title&&reference&&details&&(!b.due_date||date(b.due_date)),'Enter title, type, evidence reference and details.',400);
  const isAdmin=await admin(sid);need(isAdmin||(site&&await siteRole(a,sid,site,['CRC','PI','CRA','PM','QA','DM','Finance','Medical Monitor'])));
  if(!isAdmin&&['budget','invoice'].includes(kind))need(await siteRole(a,sid,site,['Finance','PM']));
+ if(['budget','invoice','etmf'].includes(kind))await commercialGate(String(st.sponsor_id),kind==='etmf'?'etmf_enabled':'finance_enabled');
  if(site)need(await one('sites','study_id=? AND id=?',sid,site),'Site not found.',404);
  const amount=['budget','invoice'].includes(kind)?Number(b.amount):null;need(amount===null||Number.isFinite(amount)&&amount>0&&amount<=1e10,'Valid amount required.',400);
  let fileName=null,hash=null,base64=null;if(b.file_base64){need(kind==='etmf'&&typeof b.file_base64==='string'&&b.file_base64.length<=270000&&/^[A-Za-z0-9+/]+={0,2}$/.test(b.file_base64),'Synthetic PDF only, max 200 KB.',400);const file=Buffer.from(b.file_base64,'base64');need(file.length<=200000&&file.subarray(0,5).toString()==='%PDF-','Invalid PDF.',400);fileName=txt(b.file_name,120).replace(/[^\w. -]/g,'_');need(fileName.toLowerCase().endsWith('.pdf'),'PDF filename required.',400);hash=crypto.createHash('sha256').update(file).digest('hex');base64=file.toString('base64')}

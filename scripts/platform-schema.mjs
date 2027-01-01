@@ -46,7 +46,27 @@ export function buildPlatformSql({test=false}={}){
  CREATE INDEX IF NOT EXISTS platform_analysis_study ON ${s}.analysis_mappings(study_id,status,created_at);
  CREATE INDEX IF NOT EXISTS platform_deadlines_study ON ${s}.query_deadlines(study_id,site_id,status,due_date);
  CREATE INDEX IF NOT EXISTS platform_enrollment_trend ON ${s}.subjects(study_id,enrolled_at);
- CREATE OR REPLACE FUNCTION ${s}.operator() RETURNS boolean LANGUAGE sql STABLE SET search_path TO pg_catalog,clinxel_pmp AS $$ SELECT COALESCE(clinxel_pmp.clinxel_actor_role()='System Administrator',false) $$;
+ CREATE TABLE IF NOT EXISTS ${s}.commercial_settings(
+  company_id text PRIMARY KEY REFERENCES ${s}.companies(id), plan text NOT NULL CHECK(plan IN ('Trial','Standard','Enterprise')),
+  state text NOT NULL CHECK(state IN ('Active','Suspended')), expires_on date,
+  finance_enabled boolean NOT NULL DEFAULT true, etmf_enabled boolean NOT NULL DEFAULT true, analysis_enabled boolean NOT NULL DEFAULT true,
+  revision integer NOT NULL DEFAULT 1 CHECK(revision>0), updated_by text NOT NULL, updated_at timestamptz NOT NULL DEFAULT now());
+ CREATE TABLE IF NOT EXISTS ${s}.company_branding(
+  company_id text PRIMARY KEY REFERENCES ${s}.companies(id), display_name text NOT NULL, accent text NOT NULL CHECK(accent ~ '^#[0-9A-Fa-f]{6}$'),
+  logo text, revision integer NOT NULL DEFAULT 1 CHECK(revision>0), updated_by text NOT NULL, updated_at timestamptz NOT NULL DEFAULT now(),
+  CHECK(length(logo)<=140000));
+ CREATE TABLE IF NOT EXISTS ${s}.support_tickets(
+  id text PRIMARY KEY, company_id text NOT NULL REFERENCES ${s}.companies(id), subject text NOT NULL, details text NOT NULL,
+  priority text NOT NULL CHECK(priority IN ('Normal','High','Urgent')), status text NOT NULL DEFAULT 'Open' CHECK(status IN ('Open','In progress','Resolved')),
+  resolution text NOT NULL DEFAULT '', revision integer NOT NULL DEFAULT 1 CHECK(revision>0), created_by text NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now());
+ CREATE TABLE IF NOT EXISTS ${s}.commercial_events(
+  id text PRIMARY KEY, company_id text NOT NULL REFERENCES ${s}.companies(id), actor_id text NOT NULL, action text NOT NULL,
+  entity_id text NOT NULL, reason text NOT NULL, changes jsonb NOT NULL DEFAULT '{}', created_at timestamptz NOT NULL DEFAULT now());
+ CREATE INDEX IF NOT EXISTS platform_commercial_events_company ON ${s}.commercial_events(company_id,created_at DESC);
+ CREATE INDEX IF NOT EXISTS platform_support_company ON ${s}.support_tickets(company_id,updated_at DESC);
+ CREATE INDEX IF NOT EXISTS platform_studies_sponsor ON ${s}.studies(sponsor_id,status);
+  CREATE OR REPLACE FUNCTION ${s}.operator() RETURNS boolean LANGUAGE sql STABLE SET search_path TO pg_catalog,clinxel_pmp AS $$ SELECT COALESCE(clinxel_pmp.clinxel_actor_role()='System Administrator',false) $$;
  CREATE OR REPLACE FUNCTION ${s}.company_admin(x text) RETURNS boolean LANGUAGE sql STABLE SET search_path TO pg_catalog,${s} AS $$ SELECT EXISTS(SELECT 1 FROM ${s}.company_users WHERE company_id=x AND user_id=${actor} AND active AND role='Sponsor Admin') $$;
  CREATE OR REPLACE FUNCTION ${s}.company_member(x text) RETURNS boolean LANGUAGE sql STABLE SET search_path TO pg_catalog,${s} AS $$ SELECT EXISTS(SELECT 1 FROM ${s}.company_users WHERE company_id=x AND user_id=${actor} AND active) $$;
  CREATE OR REPLACE FUNCTION ${s}.has_study(x text) RETURNS boolean LANGUAGE sql STABLE SET search_path TO pg_catalog,${s} AS $$ SELECT EXISTS(SELECT 1 FROM ${s}.study_users WHERE study_id=x AND user_id=${actor} AND active AND valid_to>=current_date) $$;
@@ -56,6 +76,7 @@ export function buildPlatformSql({test=false}={}){
  CREATE OR REPLACE FUNCTION ${s}.site_role(x text,y text,roles text[]) RETURNS boolean LANGUAGE sql STABLE SET search_path TO pg_catalog,${s} AS $$ SELECT EXISTS(SELECT 1 FROM ${s}.study_users WHERE study_id=x AND (y IS NULL OR site_id=y) AND user_id=${actor} AND active AND valid_to>=current_date AND role=ANY(roles)) $$;
  CREATE OR REPLACE FUNCTION ${s}.site_visible(x text,y text) RETURNS boolean LANGUAGE sql STABLE SET search_path TO pg_catalog,${s} AS $$ SELECT ${s}.sponsor_view(x) OR ${s}.site_role(x,y,ARRAY['CRC','PI','CRA','PM','DM','QA','Medical Monitor','Finance']) $$;
  CREATE OR REPLACE FUNCTION ${s}.platform_version() RETURNS integer LANGUAGE sql STABLE SET search_path TO pg_catalog AS $$ SELECT 1 $$;
+ CREATE OR REPLACE FUNCTION ${s}.commercial_version() RETURNS integer LANGUAGE sql STABLE SET search_path TO pg_catalog AS $$ SELECT 1 $$;
  CREATE INDEX IF NOT EXISTS platform_company_actor ON ${s}.company_users(user_id,active);
  CREATE INDEX IF NOT EXISTS platform_study_actor ON ${s}.study_users(user_id,study_id,site_id,active);
  CREATE INDEX IF NOT EXISTS platform_sites_study ON ${s}.sites(study_id);
@@ -69,13 +90,20 @@ export function buildPlatformSql({test=false}={}){
  CREATE INDEX IF NOT EXISTS platform_queries_queue ON ${s}.queries(study_id,site_id,status,updated_at DESC,id);
  CREATE INDEX IF NOT EXISTS platform_ops_queue ON ${s}.operations(study_id,kind,status,updated_at DESC,id);
  `;
- for(const f of ['operator()','company_admin(text)','company_member(text)','has_study(text)','study_admin(text)','study_visible(text)','sponsor_view(text)','site_role(text,text,text[])','site_visible(text,text)','platform_version()'])sql+=`REVOKE ALL ON FUNCTION ${s}.${f} FROM PUBLIC${test?'':', anon, authenticated'}; GRANT EXECUTE ON FUNCTION ${s}.${f} TO ${r};\n`;
+ for(const f of ['operator()','company_admin(text)','company_member(text)','has_study(text)','study_admin(text)','study_visible(text)','sponsor_view(text)','site_role(text,text,text[])','site_visible(text,text)','platform_version()','commercial_version()'])sql+=`REVOKE ALL ON FUNCTION ${s}.${f} FROM PUBLIC${test?'':', anon, authenticated'}; GRANT EXECUTE ON FUNCTION ${s}.${f} TO ${r};\n`;
  const subjectRead=`(${s}.sponsor_view(study_id) OR ${role('study_id','site_id',[...clinical,'QA','PM'])})`;
  const nonSponsor=`NOT ${s}.sponsor_view(study_id)`;
  const edit=`(${nonSponsor} AND ${role('study_id','site_id',editors)})`, monitor=`(${nonSponsor} AND ${role('study_id','site_id',monitors)})`;
  const rawClinical=`(${nonSponsor} AND ${role('study_id','site_id',[...clinical,'QA'])})`;
  const opsRead=`((${s}.sponsor_view(study_id)) OR (site_id IS NOT NULL AND ${role('study_id','site_id',staff)} AND (kind NOT IN ('budget','invoice') OR ${role('study_id','site_id',['Finance','PM'])})) OR (site_id IS NULL AND ${role('study_id','NULL',['PM','QA','DM'])} AND created_by=${actor} AND kind NOT IN ('budget','invoice')))`;
+ const companyVisible=`(${op} OR ${s}.company_member(company_id) OR EXISTS(SELECT 1 FROM ${s}.studies st WHERE st.sponsor_id=company_id AND ${s}.has_study(st.id)))`;
+ const ownerCompany=`(${op} AND EXISTS(SELECT 1 FROM ${s}.companies c WHERE c.id=company_id AND c.kind='Sponsor'))`;
+ const companyManager=`(${op} OR ${ca('company_id')})`;
  const policies={
+  commercial_settings:{select:companyVisible,insert:`(${ownerCompany} AND updated_by=${actor})`,update:ownerCompany},
+  company_branding:{select:companyVisible,insert:`(${companyManager} AND updated_by=${actor} AND EXISTS(SELECT 1 FROM ${s}.companies c WHERE c.id=company_id AND c.kind='Sponsor'))`,update:companyManager},
+  support_tickets:{select:companyManager,insert:`(${ca('company_id')} AND created_by=${actor})`,update:op},
+  commercial_events:{select:companyManager,insert:`(actor_id=${actor} AND ${companyManager})`},
   companies:{select:`(${op} OR ${s}.company_member(id) OR (owner_sponsor_id IS NOT NULL AND ${s}.company_member(owner_sponsor_id)))`,insert:`(created_by=${actor} AND ((${op}) OR (kind='CRO' AND ${ca('owner_sponsor_id')})))`},
   company_users:{select:`(${op} OR user_id=${actor} OR created_by=${actor})`,insert:`(created_by=${actor} AND (${op} OR ${ca('company_id')}))`,update:`(${op} OR (${ca('company_id')} AND user_id<>${actor}))`},
   studies:{select:`(${op} OR ${s}.company_member(sponsor_id) OR ${s}.has_study(id))`,insert:`(created_by=${actor} AND ${ca('sponsor_id')})`,update:ca('sponsor_id')},
@@ -95,7 +123,7 @@ export function buildPlatformSql({test=false}={}){
  for(const [table,rules] of Object.entries(policies)){
   sql+=`ALTER TABLE ${s}.${table} ENABLE ROW LEVEL SECURITY; REVOKE ALL ON ${s}.${table} FROM PUBLIC${test?'':', anon, authenticated'}; REVOKE ALL ON ${s}.${table} FROM ${r};\n`;
   for(const [verb,predicate] of Object.entries(rules)){
-   const columns=verb==='update'?({company_users:'(active)',study_users:'(active,valid_to)',studies:'(status,title)',sites:'(status,ec_reference,cro_id)',forms:'(status,reviewed_by)',subjects:'(status,consent_ref,submitted_count,verified_count,open_queries,enrolled_at,sdv_count)',entries:'(data,revision,status,sdv,verified,updated_at)',queries:'(response,status,updated_at)',query_deadlines:'(status)',operations:'(status,revision,updated_at,payment_reference,paid_at)',analysis_mappings:'(status,approval_ref,approved_by,approved_at)'}[table]||''):'';
+   const columns=verb==='update'?({commercial_settings:'(plan,state,expires_on,finance_enabled,etmf_enabled,analysis_enabled,revision,updated_by,updated_at)',company_branding:'(display_name,accent,logo,revision,updated_by,updated_at)',support_tickets:'(status,resolution,revision,updated_at)',company_users:'(active)',study_users:'(active,valid_to)',studies:'(status,title)',sites:'(status,ec_reference,cro_id)',forms:'(status,reviewed_by)',subjects:'(status,consent_ref,submitted_count,verified_count,open_queries,enrolled_at,sdv_count)',entries:'(data,revision,status,sdv,verified,updated_at)',queries:'(response,status,updated_at)',query_deadlines:'(status)',operations:'(status,revision,updated_at,payment_reference,paid_at)',analysis_mappings:'(status,approval_ref,approved_by,approved_at)'}[table]||''):'';
    sql+=`GRANT ${verb.toUpperCase()}${columns} ON ${s}.${table} TO ${r}; DROP POLICY IF EXISTS platform_${verb} ON ${s}.${table}; CREATE POLICY platform_${verb} ON ${s}.${table} FOR ${verb.toUpperCase()} TO ${r} ${verb==='insert'?`WITH CHECK (${predicate})`:`USING (${predicate})${verb==='update'?` WITH CHECK (${predicate})`:''}`};\n`;
   }
  }
