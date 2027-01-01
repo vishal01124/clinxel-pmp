@@ -196,7 +196,7 @@ test('isolated PostgreSQL schema, API reads, linked write workflows and rollback
       scoped=true;
       edgeServer = createEdgeApp().listen(0,'127.0.0.1'); await once(edgeServer,'listening');
       const edgeBase = 'http://127.0.0.1:' + (edgeServer.address() as {port:number}).port + '/clinxel-api';
-      const health=await fetch(edgeBase+'/health');assert.equal(health.status,200);const healthBody=await health.json();assert.equal(healthBody.performanceVersion,1);assert.equal(healthBody.clinicalWorkflowVersion,13);assert.equal(healthBody.portalWorkflowVersion,3);assert.equal(healthBody.enterpriseVersion,2);assert.equal(healthBody.platformVersion,1);assert.equal(healthBody.platformWorklistVersion,1);assert.equal(healthBody.platformClinicalVersion,4);
+      const health=await fetch(edgeBase+'/health');assert.equal(health.status,200);const healthBody=await health.json();assert.equal(healthBody.performanceVersion,1);assert.equal(healthBody.clinicalWorkflowVersion,14);assert.equal(healthBody.portalWorkflowVersion,3);assert.equal(healthBody.enterpriseVersion,2);assert.equal(healthBody.platformVersion,1);assert.equal(healthBody.platformWorklistVersion,1);assert.equal(healthBody.platformClinicalVersion,4);
       assert.equal((await fetch(edgeBase+'/api/users',{headers:{'x-user-id':'USR-01'}})).status,401);
       assert.equal((await fetch(edgeBase+'/api/users',{headers:{Authorization:'Bearer other-token'}})).status,401);
       assert.equal((await fetch(edgeBase+'/api/users',{headers:{Authorization:'Bearer staging-token',Origin:'https://example.org'}})).status,403);
@@ -959,6 +959,17 @@ test('isolated PostgreSQL schema, API reads, linked write workflows and rollback
       await edgeApi('/access/users/'+created+'/status','staging',{status:'Suspended'});
       await edgeApi('/users','created',undefined,401);
       assert.equal(await resolveEdgeUser(undefined),null);
+      // Registration must require a literal confirmation of a reviewed duplicate.
+      const possibleDuplicate={site_id:site.id,initials:'ZZ',age:55,gender:'Male',full_name:'Synthetic different person',primary_phone:'0000000000',screening_date:'2026-01-01',implantation_date:'2026-01-01'};
+      const beforeDuplicate=(await edgeApi('/participants','crc')).length;
+      const duplicate=await edgeApi('/participants','crc',possibleDuplicate,409);
+      assert.equal(duplicate.duplicateCandidate.id,participant.id);
+      for(const flag of [false,'false','true',1])await edgeApi('/participants','crc',{...possibleDuplicate,confirm_not_duplicate:flag},409);
+      assert.equal((await edgeApi('/participants','crc')).length,beforeDuplicate);
+      const confirmed=await edgeApi('/participants','crc',{...possibleDuplicate,confirm_not_duplicate:true},201);
+      assert.equal((await edgeApi('/participants','crc')).length,beforeDuplicate+1);
+      const reviewedDuplicate=await edgeApi('/participants/'+confirmed.id+'/profile','crc');
+      assert.ok(reviewedDuplicate.auditTrail.some((a:any)=>a.action==='REGISTER_PARTICIPANT'&&a.reason==='Potential duplicate reviewed and confirmed as a different participant.'));
       // Recovery rehearsal: dump and restore only the isolated synthetic test database.
       scoped=false;
       const fingerprintSql=`SELECT

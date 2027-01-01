@@ -454,7 +454,7 @@ apiRouter.post('/participants', requirePermission('create'), route(async (req: R
     WHERE p.site_id = ? AND (pii.primary_phone = ? OR (p.initials = ? AND p.age = ?))
   `).get(b.site_id, b.primary_phone, b.initials, Number(b.age))) as Record<string, unknown> | undefined;
 
-  if (dup && !b.confirm_not_duplicate) {
+  if (dup && b.confirm_not_duplicate !== true) {
     return res.status(409).json({
       error: 'Potential duplicate participant detected. Manual review required before proceeding.',
       duplicateCandidate: dup,
@@ -526,6 +526,7 @@ apiRouter.post('/participants', requirePermission('create'), route(async (req: R
     entityId: id,
     participantId: id,
     newValue: `${screeningId} (${status})`,
+    reason: dup ? 'Potential duplicate reviewed and confirmed as a different participant.' : undefined,
   }));
 
   res.status(201).json({ id, screeningId, participantId, status });
