@@ -73,3 +73,21 @@ test('OCR bounds page raster size and rejects invalid page dimensions',()=>{
  }
  assert.throws(()=>ocrScale(0,1));assert.throws(()=>ocrScale(Infinity,1));
 });
+
+import {planProtocol} from '../src/lib/protocolPlanner.js';
+test('Whole PDF suggests grouped forms from actual text on multiple pages',()=>{
+ const plan=planProtocol(['Record age and height.','Record systolic blood pressure.','', 'Record serious adverse event and cardiac death.'],new Set([4]));
+ assert.equal(plan.readable,3);assert.deepEqual(plan.unreadable,[3]);
+ assert.deepEqual(plan.forms.map(x=>x.code),['DEMO','VITALS','SAFETY']);
+ assert.deepEqual(plan.forms[0].fields.map(x=>x.label),['age','height']);
+ assert.ok(plan.forms[2].fields.every(f=>f.source.includes('Page 4 (OCR')));
+ assert.ok(plan.forms.flatMap(f=>f.fields).every(f=>!f.required));
+ assert.ok(plan.forms.every(f=>f.fields.length<=50));
+});
+test('Protocol planner does not insert unsupported conditions, timing or fields',()=>{
+ const plan=planProtocol(['This document describes a project.','Record smoking status at screening.']);
+ assert.equal(plan.forms.length,1);assert.equal(plan.forms[0].fields.length,1);
+ assert.equal(plan.forms[0].fields[0].label,'smoking status');
+ assert.equal(plan.forms[0].fields[0].type,'text');
+ assert.deepEqual(planProtocol(['','  ']).forms,[]);
+});
