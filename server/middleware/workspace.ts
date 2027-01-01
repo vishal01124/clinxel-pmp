@@ -38,7 +38,7 @@ const reads: Record<WorkspaceRole,string[]> = {
   'Finance Officer': [],
 };
 const writes: Record<WorkspaceRole,string[]> = {
-  'System Administrator': ['/sites','/access/users','/access/users/[^/]+/status','/access/users/[^/]+/password','/access/users/[^/]+/assignment','/access/cros','/access/cros/[^/]+/sites'],
+  'System Administrator': ['/sites','/access/users','/access/users/[^/]+/status','/access/users/[^/]+/password','/access/users/[^/]+/credentials','/access/users/[^/]+/assignment','/access/cros','/access/cros/[^/]+/sites'],
   'Sponsor': ['/access/cros'],
   'CRO Project Manager': [],
   'Clinical Research Associate': ['/queries','/queries/[^/]+/close','/queries/[^/]+/reopen','/sdv/[^/]+','/sdv/[^/]+/field'],

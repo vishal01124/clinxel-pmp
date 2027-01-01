@@ -2,6 +2,7 @@ import {Router,Request,Response} from 'express';
 import crypto from 'node:crypto';
 import {Buffer} from 'node:buffer';
 import {getDb,withActor,withTransaction,CLINXEL_PROJECT_REF} from '../db/connection.js';
+import {changeManagedCredentials,CredentialError,lockIdentity} from '../services/credentialAdmin.js';
 import {resolveEdgeIdentity,AUTH_UUID} from '../middleware/auth.js';
 
 export const platformRouter=Router();
@@ -33,7 +34,7 @@ function endpoint(handler:(a:Actor,req:Request)=>Promise<any>,allowTemporary=fal
   if(a.passwordChangeRequired&&!allowTemporary)throw new Problem(403,'Change temporary password first.');
   const result=await withActor(a.id,()=>withTransaction(async()=>{if(op(a))need(await can('operator'),'Platform operator account suspended.',403);return handler(a,req)}));
   res.json(result);
- }catch(e){if(e instanceof Problem)res.status(e.status).json({error:e.message});else res.status(500).json({error:'Platform operation failed. No change confirmed.'});}
+ }catch(e){if(e instanceof Problem||e instanceof CredentialError)res.status(e.status).json({error:e.message});else res.status(500).json({error:'Platform operation failed. No change confirmed.'});}
 }}
 async function profile(a:Actor){
  const companies=await all('company_users','user_id=? AND active',[a.id]);
@@ -50,10 +51,11 @@ async function authAccount(b:any){
  const email=txt(b.email,254).toLowerCase(),name=txt(b.full_name,120),uid=txt(b.auth_uid,36),password=txt(b.password,128);
  need(/^\S+@\S+\.\S+$/.test(email)&&name,'Valid name and email required.',400);
  need(uid?AUTH_UUID.test(uid):password.length>=12,'Confirmed existing Auth UID or temporary password of 12+ characters required.',400);
+ if(uid)await lockIdentity(uid);
  const response=await fetch(authBase+'/admin/users'+(uid?'/'+uid:''),{method:uid?'GET':'POST',headers:secretHeaders(),...(uid?{}:{body:JSON.stringify({email,password,email_confirm:true,app_metadata:{clinxel_password_change_required:true,clinxel_credential_epoch:id()}})}),signal:AbortSignal.timeout(15000),redirect:'error'});
  need(response.ok,'Account already exists or could not be provisioned. Link its confirmed Auth UID.',409);
  const user=await response.json();need(AUTH_UUID.test(String(user.id))&&String(user.email).toLowerCase()===email&&user.email_confirmed_at,'Confirmed Auth identity mismatch.',409);
- return {uid:String(user.id),email,name};
+ if(!uid)await lockIdentity(String(user.id));return {uid:String(user.id),email,name};
 }
 async function passwordProof(a:Actor,email:string,password:unknown){
  need(typeof password==='string'&&password.length>0&&password.length<=512&&email,'Password confirmation required.',400);
@@ -68,7 +70,7 @@ platformRouter.post('/password',endpoint(async(a,req)=>{
  const response=await fetch(authBase+'/admin/users/'+a.id,{method:'PUT',headers:secretHeaders(),body:JSON.stringify({password,app_metadata:{clinxel_password_change_required:false,clinxel_credential_epoch:id()}}),signal:AbortSignal.timeout(15000),redirect:'error'});
  need(response.ok,'Password change not confirmed.',409);return {ok:true};
 },true));
-platformRouter.get('/portfolio',endpoint(async(a)=>{const p=await profile(a);return {profile:p,companies:await all('companies','true',[],'name'),studies:await all('studies','true',[],'created_at DESC'),companyUsers:await all('company_users','true',[],'full_name')}}));
+platformRouter.get('/portfolio',endpoint(async(a)=>{const p=await profile(a);return {profile:p,companies:await all('companies','true',[],'name'),studies:await all('studies','true',[],'created_at DESC'),companyUsers:await db().prepare('SELECT * FROM '+S+'managed_company_users() ORDER BY full_name LIMIT 500').all(),credentialEvents:await db().prepare('SELECT * FROM '+S+'managed_credential_events()').all()}}));
 platformRouter.post('/companies',endpoint(async(a,req)=>{
  const b=req.body||{},kind=b.kind,companyCode=code(b.code),name=txt(b.name,160),owner=txt(b.owner_sponsor_id,36)||null;
  need(['Sponsor','CRO'].includes(kind)&&companyCode&&name,'Organization type, code and name required.',400);
@@ -82,6 +84,10 @@ platformRouter.post('/companies/:id/members',endpoint(async(a,req)=>{
  need((await one('companies','id=? AND kind=?',cid,'Sponsor'))&&['Sponsor Admin','Sponsor Reviewer'].includes(role),'Select a sponsor company and role.',400);
  const user=await authAccount(b);need(!await one('company_users','company_id=? AND user_id=?',cid,user.uid),'Member already assigned.',409);
  await db().prepare('INSERT INTO '+S+'company_users(company_id,user_id,full_name,email,role,created_by) VALUES (?,?,?,?,?,?)').run(cid,user.uid,user.name,user.email,role,a.id);return {id:user.uid};
+}));
+platformRouter.post('/companies/:id/members/:user/credentials',endpoint(async(a,req)=>{
+ const cid=String(req.params.id),uid=String(req.params.user);need(op(a)||await can('company_admin',cid));
+ return changeManagedCredentials(cid,uid,req.body||{});
 }));
 platformRouter.post('/companies/:id/members/:user/status',endpoint(async(a,req)=>{
  const cid=String(req.params.id),uid=String(req.params.user);need(op(a)||await can('company_admin',cid));need(uid!==a.id&&typeof req.body?.active==='boolean','Cannot change own access.',400);
@@ -278,6 +284,10 @@ platformRouter.post('/studies/:id/members',endpoint(async(a,req)=>{
  if(editors.includes(role))need(!await one('study_users','study_id=? AND user_id=?',sid,user.uid),'PI/CRC must have one site per study.',409);else need(!await one('study_users',"study_id=? AND user_id=? AND role IN ('PI','CRC')",sid,user.uid),'Site staff cannot hold CRO roles in the same study.',409);
  const gid=id();await db().prepare('INSERT INTO '+S+'study_users(id,study_id,sponsor_id,site_id,user_id,full_name,email,role,valid_to,created_by) VALUES (?,?,?,?,?,?,?,?,?,?)').run(gid,sid,st.sponsor_id,siteId,user.uid,user.name,user.email,role,b.valid_to,a.id);
  await log(a,sid,siteId,'DELEGATE_MEMBER',gid,role);return {id:gid,user_id:user.uid};
+}));
+platformRouter.post('/studies/:id/members/:member/credentials',endpoint(async(a,req)=>{
+ const sid=String(req.params.id);need(await admin(sid));const row=await one('study_users','study_id=? AND id=?',sid,String(req.params.member));need(row,'Member not found.',404);
+ return changeManagedCredentials(String(row.sponsor_id),String(row.user_id),req.body||{});
 }));
 platformRouter.post('/studies/:id/members/:member/status',endpoint(async(a,req)=>{
  const sid=String(req.params.id),b=req.body||{};need(await admin(sid));const row=await one('study_users','study_id=? AND id=?',sid,String(req.params.member));need(row,'Member not found.',404);need(typeof b.active==='boolean'&&txt(b.reason,500),'Status and reason required.',400);

@@ -99,6 +99,52 @@ export function buildPlatformSql({test=false}={}){
    sql+=`GRANT ${verb.toUpperCase()}${columns} ON ${s}.${table} TO ${r}; DROP POLICY IF EXISTS platform_${verb} ON ${s}.${table}; CREATE POLICY platform_${verb} ON ${s}.${table} FOR ${verb.toUpperCase()} TO ${r} ${verb==='insert'?`WITH CHECK (${predicate})`:`USING (${predicate})${verb==='update'?` WITH CHECK (${predicate})`:''}`};\n`;
   }
  }
+ // Credential administration is account-wide: never let a sponsor reset an identity
+ // delegated to another sponsor or the separate PMP workspace. Private definer checks
+ // all memberships rather than the caller's RLS-filtered subset.
+ sql+=`
+ CREATE TABLE IF NOT EXISTS ${s}.credential_events(id text PRIMARY KEY,company_id text REFERENCES ${s}.companies(id),actor_id text NOT NULL,target_id text NOT NULL,action text NOT NULL,previous_email text,new_email text,reason text NOT NULL,created_at timestamptz NOT NULL DEFAULT now());
+ ALTER TABLE ${s}.credential_events ENABLE ROW LEVEL SECURITY;
+ REVOKE ALL ON ${s}.credential_events FROM PUBLIC${test?'':', anon, authenticated'}, ${r};
+ CREATE OR REPLACE FUNCTION ${s}.credential_scope(c text,u text) RETURNS boolean
+ LANGUAGE sql STABLE SECURITY DEFINER SET search_path TO pg_catalog AS $$
+ SELECT COALESCE(u<>current_setting('clinxel.actor_id',true) AND
+  CASE WHEN c IS NULL THEN
+   clinxel_pmp.clinxel_actor_role()='System Administrator'
+   AND EXISTS(SELECT 1 FROM clinxel_pmp.users WHERE id=u AND role<>'System Administrator')
+   AND NOT EXISTS(SELECT 1 FROM ${s}.company_users WHERE user_id=u)
+   AND NOT EXISTS(SELECT 1 FROM ${s}.study_users WHERE user_id=u)
+  ELSE
+   (clinxel_pmp.clinxel_actor_role()='System Administrator' OR EXISTS(SELECT 1 FROM ${s}.company_users WHERE company_id=c AND user_id=current_setting('clinxel.actor_id',true) AND active AND role='Sponsor Admin'))
+   AND NOT EXISTS(SELECT 1 FROM clinxel_pmp.users WHERE id=u)
+   AND (EXISTS(SELECT 1 FROM ${s}.company_users WHERE company_id=c AND user_id=u) OR EXISTS(SELECT 1 FROM ${s}.study_users WHERE sponsor_id=c AND user_id=u))
+   AND NOT EXISTS(SELECT 1 FROM ${s}.company_users WHERE user_id=u AND company_id<>c)
+   AND NOT EXISTS(SELECT 1 FROM ${s}.study_users WHERE user_id=u AND sponsor_id<>c)
+  END,false) $$;
+ CREATE OR REPLACE FUNCTION ${s}.credential_record(c text,u text,e text,prior text,reset boolean,why text,event_id text) RETURNS boolean
+ LANGUAGE plpgsql SECURITY DEFINER SET search_path TO pg_catalog AS $$
+ BEGIN
+ IF NOT ${s}.credential_scope(c,u) OR length(trim(why)) NOT BETWEEN 1 AND 500 OR (e IS NULL AND NOT reset) THEN RETURN false; END IF;
+ IF e IS NOT NULL THEN
+  IF length(e)>254 OR e !~ '^[^[:space:]@]+@[^[:space:]@]+[.][^[:space:]@]+$' THEN RETURN false; END IF;
+  IF c IS NULL THEN UPDATE clinxel_pmp.users SET email=e WHERE id=u;
+  ELSE UPDATE ${s}.company_users SET email=e WHERE user_id=u AND company_id=c; UPDATE ${s}.study_users SET email=e WHERE user_id=u AND sponsor_id=c; END IF;
+ END IF;
+ INSERT INTO ${s}.credential_events(id,company_id,actor_id,target_id,action,previous_email,new_email,reason)
+ VALUES(event_id,c,current_setting('clinxel.actor_id',true),u,CASE WHEN e IS NOT NULL AND reset THEN 'EMAIL_AND_PASSWORD_RESET' WHEN e IS NOT NULL THEN 'EMAIL_CHANGED' ELSE 'PASSWORD_RESET' END,CASE WHEN e IS NOT NULL THEN prior END,e,why);
+ RETURN true;
+ END $$;
+ CREATE OR REPLACE FUNCTION ${s}.managed_company_users() RETURNS SETOF ${s}.company_users
+ LANGUAGE sql STABLE SECURITY DEFINER SET search_path TO pg_catalog AS $$
+ SELECT cu.* FROM ${s}.company_users cu WHERE clinxel_pmp.clinxel_actor_role()='System Administrator'
+ OR cu.user_id=current_setting('clinxel.actor_id',true)
+ OR EXISTS(SELECT 1 FROM ${s}.company_users a WHERE a.company_id=cu.company_id AND a.user_id=current_setting('clinxel.actor_id',true) AND a.active AND a.role='Sponsor Admin') $$;
+ CREATE OR REPLACE FUNCTION ${s}.managed_credential_events() RETURNS SETOF ${s}.credential_events
+ LANGUAGE sql STABLE SECURITY DEFINER SET search_path TO pg_catalog AS $$
+ SELECT ev.* FROM ${s}.credential_events ev WHERE clinxel_pmp.clinxel_actor_role()='System Administrator'
+ OR EXISTS(SELECT 1 FROM ${s}.company_users a WHERE a.company_id=ev.company_id AND a.user_id=current_setting('clinxel.actor_id',true) AND a.active AND a.role='Sponsor Admin') ORDER BY ev.created_at DESC LIMIT 100 $$;
+ `;
+ for(const f of ['credential_scope(text,text)','credential_record(text,text,text,text,boolean,text,text)','managed_company_users()','managed_credential_events()'])sql+=`REVOKE ALL ON FUNCTION ${s}.${f} FROM PUBLIC${test?'':', anon, authenticated'}; GRANT EXECUTE ON FUNCTION ${s}.${f} TO ${r};\n`;
  // The runtime actor is set only after verified Edge authentication. This private function
  // deliberately bypasses raw-entry RLS solely to return fixed study-level aggregates.
  // Explicit tenant membership, approved mapping, published definition and fixed cohort are rechecked inside SQL.

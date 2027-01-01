@@ -138,6 +138,7 @@ test('isolated PostgreSQL schema, API reads, linked write workflows and rollback
     const site2=await api('/sites',{site_code:'TEST02',hospital_name:'Second synthetic test site',city:'Test city',state:'Test state',pi_name:'Second PI',ec_approval_number:'TEST-EC-2',status:'Active'},201);
     const participant2=await api('/participants',{site_id:site2.id,initials:'YY',age:55,gender:'Male',full_name:'Synthetic second',primary_phone:'1111111111',consent_date:'2026-01-01',implantation_date:'2026-01-01'},201);
     const visit2=(await db.prepare('SELECT id FROM visits WHERE participant_record_id=?').get(participant2.id))!.id;
+    const managed='bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbc';
     const operator = '11111111-1111-4111-8111-111111111111';
     const pi='66666666-6666-4666-8666-666666666666',crc='22222222-2222-4222-8222-222222222222',cra='33333333-3333-4333-8333-333333333333',sponsor='44444444-4444-4444-8444-444444444444',created='55555555-5555-4555-8555-555555555555';
     const pm='77777777-7777-4777-8777-777777777777',dm='88888888-8888-4888-8888-888888888888',qa='99999999-9999-4999-8999-999999999999',finance='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
@@ -147,6 +148,7 @@ test('isolated PostgreSQL schema, API reads, linked write workflows and rollback
     process.env.SUPABASE_ANON_KEY = 'sb_publishable_test-key';
     const originalFetch = globalThis.fetch;
     const authMetadata:Record<string,any>={},authPasswords:Record<string,string>={[pi]:'synthetic-pi-password',[finance]:'synthetic-finance-password'};
+    const authEmails:Record<string,string>={[created]:'new-crc@example.invalid',[managed]:managed+'@example.invalid'};
     const issued=new Map<string,string>();
     function issue(id:string){const token='header.'+Buffer.from(JSON.stringify({sub:id,app_metadata:authMetadata[id]||{}})).toString('base64url')+'.signature';issued.set(token,id);return 'jwt:'+token;}
     let createdLogin='created';
@@ -164,12 +166,13 @@ test('isolated PostgreSQL schema, API reads, linked write workflows and rollback
       if(String(input).endsWith('/auth/v1/admin/users')&&init?.method==='POST'){
         const b=JSON.parse(String(init.body));authMetadata[created]=b.app_metadata;authPasswords[created]=b.password;return Response.json({id:created,email:b.email,email_confirmed_at:'2026-01-01',app_metadata:b.app_metadata});
       }
-      if(String(input).includes('/auth/v1/admin/users/')&&init?.method==='GET'){const id=String(input).split('/').pop()!;return Response.json({id,email:id+'@example.invalid',email_confirmed_at:'2026-01-01'});}
+      if(String(input).includes('/auth/v1/admin/users/')&&init?.method==='GET'){const id=String(input).split('/').pop()!;return Response.json({id,email:authEmails[id]||id+'@example.invalid',email_confirmed_at:'2026-01-01',app_metadata:authMetadata[id]||{}});}
       if(String(input).includes('/auth/v1/admin/users/')&&init?.method==='PUT'){
         const id=String(input).split('/').pop()!,b=JSON.parse(String(init.body));
-        assert.ok([created,finance].includes(id));assert.equal(new Headers(init.headers).get('authorization'),'Bearer test-only-key');
-        authMetadata[id]={...authMetadata[id],...b.app_metadata};authPasswords[id]=b.password;
-        return Response.json({id,app_metadata:authMetadata[id]});
+        assert.ok([created,finance,managed].includes(id));assert.equal(new Headers(init.headers).get('authorization'),'Bearer test-only-key');
+        if(b.email==='taken@example.invalid')return Response.json({error:'duplicate'},{status:422});
+        authMetadata[id]={...authMetadata[id],...b.app_metadata};if(b.password)authPasswords[id]=b.password;if(b.email)authEmails[id]=b.email;
+        return Response.json({id,email:authEmails[id]||id+'@example.invalid',app_metadata:authMetadata[id]});
       }
       return originalFetch(input,init);
     };
@@ -193,7 +196,7 @@ test('isolated PostgreSQL schema, API reads, linked write workflows and rollback
       scoped=true;
       edgeServer = createEdgeApp().listen(0,'127.0.0.1'); await once(edgeServer,'listening');
       const edgeBase = 'http://127.0.0.1:' + (edgeServer.address() as {port:number}).port + '/clinxel-api';
-      const health=await fetch(edgeBase+'/health');assert.equal(health.status,200);const healthBody=await health.json();assert.equal(healthBody.performanceVersion,1);assert.equal(healthBody.clinicalWorkflowVersion,13);assert.equal(healthBody.portalWorkflowVersion,2);assert.equal(healthBody.enterpriseVersion,2);assert.equal(healthBody.platformVersion,1);assert.equal(healthBody.platformWorklistVersion,1);assert.equal(healthBody.platformClinicalVersion,3);
+      const health=await fetch(edgeBase+'/health');assert.equal(health.status,200);const healthBody=await health.json();assert.equal(healthBody.performanceVersion,1);assert.equal(healthBody.clinicalWorkflowVersion,13);assert.equal(healthBody.portalWorkflowVersion,2);assert.equal(healthBody.enterpriseVersion,2);assert.equal(healthBody.platformVersion,1);assert.equal(healthBody.platformWorklistVersion,1);assert.equal(healthBody.platformClinicalVersion,4);
       assert.equal((await fetch(edgeBase+'/api/users',{headers:{'x-user-id':'USR-01'}})).status,401);
       assert.equal((await fetch(edgeBase+'/api/users',{headers:{Authorization:'Bearer other-token'}})).status,401);
       assert.equal((await fetch(edgeBase+'/api/users',{headers:{Authorization:'Bearer staging-token',Origin:'https://example.org'}})).status,403);
@@ -243,6 +246,33 @@ test('isolated PostgreSQL schema, API reads, linked write workflows and rollback
       await platform(p1+'/sites/'+siteA.id+'/configuration','sponsor',{cro_id:cro1.id,ec_reference:'TEST-EC',expectedCroId:registeredCro.id,expectedEcReference:'TEST-EC-CODE',reason:'Restore fixture'});
       for(const [uid,role] of [[crc,'CRC'],[pi,'PI'],[cra,'CRA'],[dm,'DM'],[qa,'QA']])await platform(p1+'/members','sponsor',{...auth(uid,role),role,site_id:siteA.id,valid_to:'2099-12-31'});
       await platform(p1+'/sites/'+siteA.id+'/configuration','sponsor',{cro_id:registeredCro.id,ec_reference:'TEST-EC',expectedCroId:cro1.id,expectedEcReference:'TEST-EC',reason:'Prevent access migration'},409);
+      await platform('/companies/'+c1.id+'/members','staging',{...auth(managed,'Managed synthetic sponsor user'),role:'Sponsor Reviewer'});
+      assert.ok((await platform('/portfolio','sponsor')).companyUsers.some((r:any)=>r.user_id===managed));
+      const managedGrant=await platform(p1+'/members','sponsor',{...auth(managed,'Managed synthetic CRO user'),role:'CRA',site_id:siteA.id,valid_to:'2099-12-31'});
+      const credential='/companies/'+c1.id+'/members/'+managed+'/credentials',reset={newPassword:'synthetic-new-password',confirmPassword:'synthetic-new-password',reason:'Synthetic admin test',confirm:true};
+      await platform(credential,'finance',reset,403);
+      await platform(credential,'crc',reset,403);
+      await platform('/companies/'+c1.id+'/members/'+sponsor+'/credentials','sponsor',reset,403);
+      const staleManaged=issue(managed);
+      await platform(credential,'sponsor',{...reset,confirmPassword:'not matching'},400);
+      await platform(credential,'sponsor',reset);
+      assert.equal(authMetadata[managed].clinxel_password_change_required,true);
+      assert.equal(authPasswords[managed],reset.newPassword);
+      const staleManagedResponse=await fetch(edgeBase+'/platform/session',{headers:{Authorization:'Bearer '+staleManaged.slice(4)}});
+      assert.equal(staleManagedResponse.status,401);
+      const editEmail={newEmail:'managed-new@example.invalid',confirmEmail:'managed-new@example.invalid',reason:'Synthetic email update',confirm:true};
+      await platform(p1+'/members/'+managedGrant.id+'/credentials','sponsor',editEmail);
+      assert.equal(authEmails[managed],editEmail.newEmail);
+      assert.equal((await platform('/portfolio','sponsor')).companyUsers.find((r:any)=>r.user_id===managed).email,editEmail.newEmail);
+      assert.equal((await platform(p1,'sponsor')).members.find((r:any)=>r.user_id===managed).email,editEmail.newEmail);
+      await platform(credential,'sponsor',{...editEmail,newEmail:'taken@example.invalid',confirmEmail:'taken@example.invalid'},409);
+      assert.equal((await platform('/portfolio','sponsor')).companyUsers.find((r:any)=>r.user_id===managed).email,editEmail.newEmail);
+      assert.equal((await platform('/portfolio','sponsor')).credentialEvents.length,2);
+      assert.ok(!(await platform('/portfolio','finance')).credentialEvents.length);
+      await platform('/companies/'+c2.id+'/members','staging',{auth_uid:managed,email:editEmail.newEmail,full_name:'Shared synthetic account',role:'Sponsor Reviewer'});
+      await platform(credential,'sponsor',reset,403);
+      await platform('/companies/'+c2.id+'/members/'+managed+'/credentials','finance',reset,403);
+      
       assert.deepEqual((await platform('/portfolio','finance')).studies.map((r:any)=>r.id),[st2.id]);
       await platform(p1,'finance',undefined,404);
       await platform(p2,'crc',undefined,404);
@@ -865,6 +895,7 @@ test('isolated PostgreSQL schema, API reads, linked write workflows and rollback
       assert.equal(auditRows.rows.filter((r:any)=>r.action==='ADMIN_PASSWORD_RESET').length,1);
       assert.equal(auditRows.rows.filter((r:any)=>r.action==='SELF_PASSWORD_CHANGED').length,3);
       assert.ok(!JSON.stringify(auditRows.rows).includes('personal-password'));
+      await edgeApi('/access/users/'+created+'/credentials','sponsor',{newEmail:'denied@example.invalid',confirmEmail:'denied@example.invalid',reason:'Test',confirm:true},403);
 
       const cro=await edgeApi('/access/cros','staging',{code:'CRO-TEST',name:'Synthetic CRO'},201);
       await edgeApi('/access/cros','staging',{code:'CRO-TEST',name:'Duplicate'},409);
@@ -910,6 +941,11 @@ test('isolated PostgreSQL schema, API reads, linked write workflows and rollback
       const mfaToken=(aal:string)=>'Bearer header.'+Buffer.from(JSON.stringify({sub:crc,aal})).toString('base64url')+'.signature';
       assert.equal(await resolveEdgeUser(mfaToken('aal1'),mfaFetch),null);
       assert.equal(await resolveEdgeUser(mfaToken('aal2'),mfaFetch),crc);
+      const legacyEmail='legacy-updated@example.invalid';
+      await edgeApi('/access/users/'+created+'/credentials','staging',{newEmail:legacyEmail,confirmEmail:legacyEmail,reason:'Synthetic legacy email edit',confirm:true});
+      assert.equal(authEmails[created],legacyEmail);
+      assert.equal((await edgeApi('/access/users','staging')).find((r:any)=>r.id===created).email,legacyEmail);
+      await edgeApi('/access/users/'+crc+'/credentials','staging',{newEmail:'shared-denied@example.invalid',confirmEmail:'shared-denied@example.invalid',reason:'Cross-workspace blocked',confirm:true},403);
       await edgeApi('/access/users/'+created+'/status','staging',{status:'Suspended'});
       await edgeApi('/users','created',undefined,401);
       assert.equal(await resolveEdgeUser(undefined),null);

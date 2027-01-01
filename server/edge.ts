@@ -31,7 +31,7 @@ export function createEdgeApp() {
     try {
       const health=await getDb().prepare('SELECT (SELECT count(*)::integer FROM study_config) AS n, clinxel_pmp.clinxel_workspace_version() AS version, clinxel_pmp.clinxel_management_version() AS management, clinxel_pmp.clinxel_enterprise_version() AS enterprise, clinxel_platform.platform_version() AS platform').get();
       if(health?.version!==1||health?.management!==3||health?.enterprise!==2||health?.platform!==1)throw new Error('Workspace migration required');
-      res.json({status:'ok', mode:'staging-only', project:CLINXEL_PROJECT_REF, workspaceAccessVersion:1, clinicalWorkflowVersion:13, managementWorkflowVersion:3, performanceVersion:1, portalWorkflowVersion:2, enterpriseVersion:2,platformVersion:1, platformWorklistVersion:1,platformClinicalVersion:3});
+      res.json({status:'ok', mode:'staging-only', project:CLINXEL_PROJECT_REF, workspaceAccessVersion:1, clinicalWorkflowVersion:13, managementWorkflowVersion:3, performanceVersion:1, portalWorkflowVersion:2, enterpriseVersion:2,platformVersion:1, platformWorklistVersion:1,platformClinicalVersion:4});
     } catch { res.status(503).json({status:'unavailable'}); }
   });
   app.get('/config', (_req,res) => {

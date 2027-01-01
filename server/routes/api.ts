@@ -1,5 +1,6 @@
 import { Router, Request, Response } from 'express';
 import crypto from 'node:crypto';
+import {changeManagedCredentials,CredentialError,lockIdentity} from '../services/credentialAdmin.js';
 import { sponsorInsights } from '../services/sponsorInsights.js';
 import { readBundle } from '../db/readBundle.js';
 import { getDb, logAudit, CLINXEL_PROJECT_REF } from '../db/connection.js';
@@ -67,6 +68,7 @@ apiRouter.post('/access/users', requirePermission('manage_access'), route(async 
   const uid=String(b.auth_uid||'').trim();
   if(uid) {
     if(!AUTH_UUID.test(uid)) return res.status(400).json({error:'Invalid existing Auth UID.'});
+    await lockIdentity(uid);
     response=await fetch(authUrl+'/'+uid,{headers,signal:AbortSignal.timeout(15000),redirect:'error'});
   } else {
     const password=String(b.password||'');
@@ -76,7 +78,7 @@ apiRouter.post('/access/users', requirePermission('manage_access'), route(async 
   if(!response.ok) return res.status(409).json({error:'Auth account could not be created or linked. If it already exists, use its confirmed Auth UID.'});
   const auth=await response.json();
   if(!AUTH_UUID.test(String(auth.id))||String(auth.email).toLowerCase()!==email||!auth.email_confirmed_at) return res.status(409).json({error:'Confirmed Auth identity does not match this email.'});
-  const id=String(auth.id);
+  const id=String(auth.id);if(!uid)await lockIdentity(id);
   if(await db.prepare('SELECT id FROM users WHERE id=?').get(id)) return res.status(409).json({error:'Auth identity already has a workspace.'});
   const now=new Date().toISOString();
   await db.prepare("INSERT INTO users (id,username,full_name,email,role,organization,mfa_enabled,status,delegation_valid_from,delegation_valid_to,can_access_pii,permissions_json,created_at,cro_id) VALUES (?,?,?,?,?,?,0,'Active',?,?,?,?,?,?)").run(id,'workspace-'+id,name,email,role,organization,today,expiration,SINGLE_SITE_ROLES.includes(role)?1:0,JSON.stringify(ROLE_PERMISSIONS[role]),now,croId||null);
@@ -171,11 +173,19 @@ apiRouter.post('/access/users/:id/password',requirePermission('manage_access'),r
   if(!AUTH_UUID.test(id)||id===actor.id||!validNewPassword(b.newPassword)||!reason||reason.length>500||b.confirm!==true)return res.status(400).json({error:'Enter a new temporary password (12–128 characters), reset reason and confirmation.'});
   const target=await getDb().prepare('SELECT id,role FROM users WHERE id=?').get(id);
   if(!target||target.role==='System Administrator')return res.status(404).json({error:'Managed CLINXEL account not found.'});
+  await lockIdentity(id);
+  if(!(await getDb().prepare('SELECT clinxel_platform.credential_scope(?,?) AS ok').get(null,id))?.ok)return res.status(403).json({error:'Shared or protected account requires platform support.'});
   await logAudit({userId:actor.id,userName:actor.full_name,userRole:actor.role,action:'ADMIN_PASSWORD_RESET',entityType:'user',entityId:id,newValue:'Temporary password issued',reason});
   if(!await setClinxelPassword(id,b.newPassword,true))return res.status(409).json({error:'Auth did not confirm the reset. Check the account before retrying.'});
   res.json({ok:true,temporary:true});
 }));
 
+apiRouter.post('/access/users/:id/credentials',requirePermission('manage_access'),route(async(req,res)=>{
+ const a=req.authUser!,uid=String(req.params.id);
+ if(process.env.PMP_MODE!=='edge-staging'||a.id!==process.env.CLINXEL_STAGING_OPERATOR_ID||a.role!=='System Administrator')return res.status(403).json({error:'Sponsor administrator required.'});
+ try{const result=await changeManagedCredentials(null,uid,req.body||{});await logAudit({userId:a.id,userName:a.full_name,userRole:a.role,action:'ADMIN_CREDENTIAL_CHANGE',entityType:'user',entityId:uid,newValue:result.emailChanged?'Email changed': 'Temporary password issued',reason:String(req.body.reason).trim()});return res.json(result)}
+ catch(e){if(e instanceof CredentialError)return res.status(e.status).json({error:e.message});throw e}
+}));
 apiRouter.post('/auth/switch', route(async (req: Request, res: Response) => {
   if (process.env.PMP_MODE === 'edge-staging') return res.status(403).json({ error: 'Role switching is disabled in hosted staging.' });
   const db = getDb();
