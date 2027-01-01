@@ -40,7 +40,10 @@ export async function resolveEdgeIdentity(authorization: string | undefined, req
     // a CLINXEL password reset, without adding another database call.
     if(user.factors?.some(f=>f.status==='verified')){
       const claims=JSON.parse(Buffer.from(token.split('.')[1],'base64url').toString('utf8'));
-      if(claims.sub!==user.id||claims.aal!=='aal2')return null;
+      // Hosted staging uses password-only sign-in, including accounts with
+      // previously enrolled factors. Do not remove those factors or relax
+      // the assurance requirement outside staging.
+      if(claims.sub!==user.id||(claims.aal!=='aal2'&&!(process.env.PMP_MODE==='edge-staging'&&claims.aal==='aal1')))return null;
     }
     const epoch=user.app_metadata?.clinxel_credential_epoch;
     if(epoch){

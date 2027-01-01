@@ -196,7 +196,7 @@ test('isolated PostgreSQL schema, API reads, linked write workflows and rollback
       scoped=true;
       edgeServer = createEdgeApp().listen(0,'127.0.0.1'); await once(edgeServer,'listening');
       const edgeBase = 'http://127.0.0.1:' + (edgeServer.address() as {port:number}).port + '/clinxel-api';
-      const health=await fetch(edgeBase+'/health');assert.equal(health.status,200);const healthBody=await health.json();assert.equal(healthBody.performanceVersion,1);assert.equal(healthBody.clinicalWorkflowVersion,13);assert.equal(healthBody.portalWorkflowVersion,2);assert.equal(healthBody.enterpriseVersion,2);assert.equal(healthBody.platformVersion,1);assert.equal(healthBody.platformWorklistVersion,1);assert.equal(healthBody.platformClinicalVersion,4);
+      const health=await fetch(edgeBase+'/health');assert.equal(health.status,200);const healthBody=await health.json();assert.equal(healthBody.performanceVersion,1);assert.equal(healthBody.clinicalWorkflowVersion,13);assert.equal(healthBody.portalWorkflowVersion,3);assert.equal(healthBody.enterpriseVersion,2);assert.equal(healthBody.platformVersion,1);assert.equal(healthBody.platformWorklistVersion,1);assert.equal(healthBody.platformClinicalVersion,4);
       assert.equal((await fetch(edgeBase+'/api/users',{headers:{'x-user-id':'USR-01'}})).status,401);
       assert.equal((await fetch(edgeBase+'/api/users',{headers:{Authorization:'Bearer other-token'}})).status,401);
       assert.equal((await fetch(edgeBase+'/api/users',{headers:{Authorization:'Bearer staging-token',Origin:'https://example.org'}})).status,403);
@@ -939,7 +939,17 @@ test('isolated PostgreSQL schema, API reads, linked write workflows and rollback
       assert.equal((await edgeApi('/sites','dm')).length,0);
       const mfaFetch:typeof fetch=async()=>Response.json({id:crc,email_confirmed_at:'2026-01-01',factors:[{status:'verified'}]});
       const mfaToken=(aal:string)=>'Bearer header.'+Buffer.from(JSON.stringify({sub:crc,aal})).toString('base64url')+'.signature';
-      assert.equal(await resolveEdgeUser(mfaToken('aal1'),mfaFetch),null);
+      assert.equal(await resolveEdgeUser(mfaToken('aal1'),mfaFetch),crc);
+      assert.equal(await resolveEdgeUser(mfaToken('invalid'),mfaFetch),null);
+      const wrongIdentityToken='Bearer header.'+Buffer.from(JSON.stringify({sub:pi,aal:'aal1'})).toString('base64url')+'.signature';
+      assert.equal(await resolveEdgeUser(wrongIdentityToken,mfaFetch),null);
+      const epochFetch:typeof fetch=async()=>Response.json({id:crc,email_confirmed_at:'2026-01-01',factors:[{status:'verified'}],app_metadata:{clinxel_credential_epoch:'new-epoch'}});
+      assert.equal(await resolveEdgeUser(mfaToken('aal1'),epochFetch),null);
+      try{
+        process.env.PMP_MODE='non-staging';
+        assert.equal(await resolveEdgeUser(mfaToken('aal1'),mfaFetch),null);
+        assert.equal(await resolveEdgeUser(mfaToken('aal2'),mfaFetch),crc);
+      }finally{process.env.PMP_MODE='edge-staging';}
       assert.equal(await resolveEdgeUser(mfaToken('aal2'),mfaFetch),crc);
       const legacyEmail='legacy-updated@example.invalid';
       await edgeApi('/access/users/'+created+'/credentials','staging',{newEmail:legacyEmail,confirmEmail:legacyEmail,reason:'Synthetic legacy email edit',confirm:true});

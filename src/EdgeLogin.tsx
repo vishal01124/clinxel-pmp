@@ -24,9 +24,8 @@ export default function EdgeLogin() {
  const openPortal=(next:Portal)=>{invalidateSavedPassword();const saved=rememberedEmail(mode,next);setPortal(next);setEmail(saved);setRemember(Boolean(saved));clearPassword();setShow(false);if(config)setError('');setNotice('');};
  const returnToPortals=()=>{invalidateSavedPassword();pendingRemember.current=null;clearPassword();setShow(false);setPortal(null);setEmail('');setRemember(false);setError('');setNotice('');};
  const [session,setSession]=useState<Session|null>(null),[busy,setBusy]=useState(false),[change,setChange]=useState(false);
- const [setupMfa,setSetupMfa]=useState(false),[mfa,setMfa]=useState<{token:string;factor:string;secret?:string;challenge?:string;phone?:boolean}|null>(null),[otp,setOtp]=useState('');
  const currentToken=useRef('');
- const signOut=(keepPortal=false)=>{invalidateSavedPassword();const token=currentToken.current;currentToken.current='';pendingRemember.current=null;if(token&&config)void fetch(CLINXEL_PROJECT_URL+'/auth/v1/logout?scope=local',{method:'POST',headers:{apikey:config.publishableKey,Authorization:'Bearer '+token},cache:'no-store',signal:AbortSignal.timeout(5000)}).catch(()=>{});setAccessToken('');setSession(null);setMfa(null);setOtp('');setSetupMfa(false);clearPassword();setShow(false);setChange(false);if(!keepPortal){setPortal(null);setEmail('');setRemember(false);}};
+ const signOut=(keepPortal=false)=>{invalidateSavedPassword();const token=currentToken.current;currentToken.current='';pendingRemember.current=null;if(token&&config)void fetch(CLINXEL_PROJECT_URL+'/auth/v1/logout?scope=local',{method:'POST',headers:{apikey:config.publishableKey,Authorization:'Bearer '+token},cache:'no-store',signal:AbortSignal.timeout(5000)}).catch(()=>{});setAccessToken('');setSession(null);clearPassword();setShow(false);setChange(false);if(!keepPortal){setPortal(null);setEmail('');setRemember(false);}};
  useEffect(()=>{
   let disposed=false;
   const controller=new AbortController();
@@ -73,10 +72,6 @@ export default function EdgeLogin() {
   void fillSavedPassword('silent');
   return invalidateSavedPassword;
  },[mode,portal]);
- const authRequest=async(path:string,token:string,body?:Record<string,unknown>)=>{
-   if(!config)throw new Error();const response=await fetch(CLINXEL_PROJECT_URL+'/auth/v1'+path,{method:body?'POST':'GET',headers:{apikey:config.publishableKey,Authorization:'Bearer '+token,...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{}),cache:'no-store',redirect:'error',signal:AbortSignal.timeout(20000)});
-   const data=await response.json();if(!response.ok)throw new Error('Authentication step failed. Check the code or try signing in again.');return data;
- };
  const readProfile=async(token:string)=>{
    const readSession=(regional:boolean)=>fetch(edgeUrl(mode==='platform'?'/platform/session?portal='+portal:'/api/users',regional),{headers:{Authorization:'Bearer '+token},cache:'no-store',signal:AbortSignal.timeout(20000)});
    let verified:Response;try{verified=await readSession(true);}catch{verified=await readSession(false);}
@@ -86,7 +81,7 @@ export default function EdgeLogin() {
    if(mode==='platform'?!profile.portals?.includes(portal||''):portalForRole(profile.currentUser.role)!==portal)throw new Error('This account belongs to a different portal. Select its assigned workspace.');
    return profile;
  };
- const completeLogin=async(token:string)=>{const profile=await readProfile(token);const saved=pendingRemember.current;pendingRemember.current=null;if(saved){setRememberedEmail(saved.mode,saved.portal,saved.email);if(!profile.currentUser.passwordChangeRequired)void offerBrowserPasswordSave(saved.email,saved.password);}currentToken.current=token;setAccessToken(token);setSession(profile);setMfa(null);setOtp('');setSetupMfa(false);setChange(Boolean(profile.currentUser.passwordChangeRequired));};
+ const completeLogin=async(token:string)=>{const profile=await readProfile(token);const saved=pendingRemember.current;pendingRemember.current=null;if(saved){setRememberedEmail(saved.mode,saved.portal,saved.email);if(!profile.currentUser.passwordChangeRequired)void offerBrowserPasswordSave(saved.email,saved.password);}currentToken.current=token;setAccessToken(token);setSession(profile);setChange(Boolean(profile.currentUser.passwordChangeRequired));};
  const signIn=async(e:React.FormEvent)=>{
   e.preventDefault();if(!config||busy||!portal)return;invalidateSavedPassword();
   // Read the actual form values: password managers may autofill without React change events.
@@ -100,37 +95,15 @@ export default function EdgeLogin() {
     const response=await fetch(CLINXEL_PROJECT_URL+'/auth/v1/token?grant_type=password',{method:'POST',headers:{apikey:config.publishableKey,'Content-Type':'application/json'},body:JSON.stringify({email:submittedEmail,password:submittedPassword}),cache:'no-store',redirect:'error',signal:AbortSignal.timeout(30000)});
     const data=await response.json();if(!response.ok||typeof data.access_token!=='string')throw new Error('Sign-in unsuccessful. Check your credentials.');
     const token=data.access_token;currentToken.current=token;
-    const identity=await authRequest('/user',token);
-    const verified=(identity.factors||[]).filter((f:any)=>f.status==='verified');
-    const factor=verified.find((f:any)=>f.factor_type==='totp')||verified.find((f:any)=>f.factor_type==='phone');
-    if(verified.length&&!factor)throw new Error('Your registered MFA factor is not supported in this portal. Contact your administrator.');
-    if(factor){
-     const phone=factor.factor_type==='phone';
-     const challenge=phone?await authRequest('/factors/'+encodeURIComponent(factor.id)+'/challenge',token,{channel:'sms'}):null;
-     setMfa({token,factor:factor.id,phone,challenge:challenge?.id});return;
-    }
-    if(setupMfa){
-      await readProfile(token);
-      const result=await authRequest('/factors',token,{factor_type:'totp',friendly_name:'Lotus Solution '+new Date().toISOString().slice(0,19),issuer:'Lotus Solution'});
-      if(!result.id||!result.totp?.secret)throw new Error('Authenticator setup is unavailable.');
-      setMfa({token,factor:result.id,secret:result.totp.secret});return;
-    }
     await completeLogin(token);
   }catch(e:any){signOut(true);setError(e.message||'Sign-in unsuccessful. Check your credentials and assigned access.');}finally{setBusy(false);}
  };
- const verifyMfa=async(e:React.FormEvent)=>{
-  e.preventDefault();if(!mfa||busy||!/^\d{6}$/.test(otp))return;setBusy(true);setError('');
-  try{const base='/factors/'+encodeURIComponent(mfa.factor),challenge=mfa.challenge?{id:mfa.challenge}:await authRequest(base+'/challenge',mfa.token,{});const result=await authRequest(base+'/verify',mfa.token,{challenge_id:challenge.id,code:otp});if(typeof result.access_token!=='string')throw new Error('MFA verification failed.');await completeLogin(result.access_token);}
-  catch(e:any){setError(e.message||'Invalid or expired verification code. Sign in again if needed.');setOtp('');}finally{setBusy(false)}
- };
- useEffect(()=>{if(!mfa)return;const timer=setTimeout(()=>{signOut(true);setError('Verification timed out. Sign in again.');},5*60000);return()=>clearTimeout(timer)},[mfa]);
  const passwordSaved=()=>{signOut(true);setError('');setNotice('Password changed. Sign in using your new password.');};
  if(session){
   if(session.currentUser.passwordChangeRequired)return <main className="min-h-screen bg-slate-100 flex items-center justify-center p-5"><PasswordForm endpoint={mode==='platform'?'/platform/password':undefined} temporary rememberEmail={remember?session.currentUser.email:undefined} onSaved={passwordSaved} onCancel={()=>signOut(true)}/></main>;
   return <><Suspense fallback={<main className="p-8 text-slate-600" role="status">Opening authorized workspace…</main>}>{mode==='platform'?<Platform session={session} onSignOut={()=>signOut()} onChangePassword={()=>setChange(true)}/>:<App initialSession={session} onSignOut={()=>signOut()} onChangePassword={()=>setChange(true)}/>}</Suspense>
   {change&&<div role="dialog" aria-modal="true" aria-label="Change password" className="fixed inset-0 z-[100] bg-slate-950/50 p-4 flex items-center justify-center overflow-auto"><PasswordForm endpoint={mode==='platform'?'/platform/password':undefined} rememberEmail={remember?session.currentUser.email:undefined} onSaved={passwordSaved} onCancel={()=>setChange(false)}/></div>}</>;
  }
- if(mfa)return <main className="min-h-screen bg-slate-100 flex items-center justify-center p-4"><form className="w-full max-w-md rounded-2xl border bg-white p-7 space-y-4" onSubmit={verifyMfa}><ShieldCheck className="text-teal-700" size={30}/><h2 className="text-xl font-bold">Two-factor authentication</h2>{mfa.secret?<><p className="text-sm">In your authenticator app, add a time-based account manually for Lotus Solution using this private setup key. Do not share or store it in study records.</p><div className="bg-slate-100 rounded p-3 font-mono text-sm break-all select-all">{mfa.secret}</div></>:<p className="text-sm">Enter the six-digit code {mfa.phone?'sent to your registered phone':'from your authenticator app'}.</p>}<input autoComplete="one-time-code" inputMode="numeric" pattern="[0-9]{6}" maxLength={6} required value={otp} onChange={e=>setOtp(e.target.value.replace(/[^0-9]/g,''))} className="w-full border rounded-xl px-4 py-3 text-xl tracking-widest" placeholder="000000"/>{error&&<p role="alert" className="text-sm text-rose-700">{error}</p>}<button disabled={busy||otp.length!==6} className="w-full bg-teal-700 text-white rounded-xl py-3 font-semibold disabled:opacity-50">Verify and sign in</button><button type="button" disabled={busy} className="w-full border rounded-xl py-2 text-sm" onClick={()=>signOut(true)}>Cancel / sign in again</button></form></main>;
  const selected=portals.find(x=>x.id===portal);
  return <main className="min-h-screen bg-[#f3f7fa] text-slate-900 flex flex-col">
  <header className="max-w-7xl w-full mx-auto flex items-center justify-between px-5 sm:px-10 py-6">
@@ -152,10 +125,9 @@ export default function EdgeLogin() {
    <label className="block text-sm font-medium">Password<div className="relative mt-2"><input ref={passwordInput} id="clinxel-current-password" name="password" type={show?'text':'password'} autoComplete="current-password" readOnly={busy} required onInput={()=>{invalidateSavedPassword();filledAccount.current='';}} className="block w-full rounded-xl border border-slate-300 p-3 pr-11 text-sm focus:ring-2 focus:ring-teal-600/30 focus:outline-none"/><button type="button" disabled={busy} aria-label={show?'Hide password':'Show password'} className="absolute right-3 top-3 text-slate-500" onClick={()=>setShow(!show)}>{show?<EyeOff size={18}/>:<Eye size={18}/>}</button></div></label>
    <div className="rounded-xl bg-slate-50 border border-slate-200 p-3">
     <label className="flex items-center gap-2 text-sm font-medium text-slate-800"><input type="checkbox" disabled={busy} checked={remember} onChange={e=>{invalidateSavedPassword();setRemember(e.target.checked);if(!e.target.checked&&portal)setRememberedEmail(mode,portal,null);}} className="h-4 w-4 accent-teal-700"/> Save email &amp; password on this device</label>
-    <p className="ml-6 mt-1 text-xs text-slate-500">Only on a private device. Choose Save in your browser's password manager when prompted. Sign-in and any required verification still apply. To remove a saved password, use your browser settings.</p>
+    <p className="ml-6 mt-1 text-xs text-slate-500">Only on a private device. Choose Save in your browser's password manager when prompted. Sign in using your assigned credentials. To remove a saved password, use your browser settings.</p>
     <button type="button" disabled={busy} onClick={()=>void fillSavedPassword('required')} className="ml-6 mt-2 text-xs font-semibold text-teal-700 hover:underline disabled:opacity-50">Use saved password</button>
    </div>
-   <label className="flex items-center gap-2 text-xs text-slate-600"><input type="checkbox" disabled={busy} checked={setupMfa} onChange={e=>setSetupMfa(e.target.checked)}/> Set up an authenticator app (recommended for test accounts)</label>
    {!config&&!error&&<p role="status" className="text-xs text-slate-500">Connecting to secure backend…</p>}
    {error&&<p role="alert" className="text-sm text-rose-700 rounded-lg bg-rose-50 p-3">{error}</p>}{notice&&<p role="status" className="text-sm text-teal-800 bg-teal-50 rounded-lg p-3">{notice}</p>}
    <button type="submit" disabled={!config||busy} className="flex gap-2 justify-center items-center w-full p-3.5 rounded-xl bg-teal-700 hover:bg-teal-800 text-white font-semibold disabled:opacity-50"><LockKeyhole size={17}/>{busy?'Signing in…':'Sign in'}</button>
