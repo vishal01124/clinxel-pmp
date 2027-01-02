@@ -230,3 +230,30 @@ test('advanced studio: cross-field comparison, safe BSA and sum, layout, labels,
  assert.equal(fields[0].labels?.hi,'आरंभ');
  assert.throws(()=>localProposal('Remove Height',fields),/requires/);
 });
+
+import {descriptive,kaplanMeier,fisherExact,syntheticAllocation,parseSyntheticTable,crfChecks,compareCrfs,riskRows} from '../src/lib/enterpriseTools.js';
+import type {PortableCrfDraft} from '../src/lib/crfEditor.js';
+test('enterprise descriptive statistics use sample SD and linear quantiles',()=>{
+ const d=descriptive([1,2,3,4,5]);assert.equal(d.mean,3);assert.equal(d.median,3);assert.equal(d.q1,2);assert.ok(Math.abs(d.sd!-Math.sqrt(2.5))<1e-12);
+ assert.equal(descriptive([1]).sd,null);assert.throws(()=>descriptive([NaN]));assert.throws(()=>descriptive([]));
+});
+test('Kaplan-Meier handles tied events and censoring',()=>{
+ const r=kaplanMeier([{time:1,event:true},{time:1,event:false},{time:2,event:true},{time:3,event:false}]);assert.equal(r[0]['At risk'],4);assert.equal(r[0].Survival,0.75);assert.equal(r[1]['At risk'],2);assert.equal(r[2].Survival,0.375);assert.throws(()=>kaplanMeier([{time:-1,event:true}]));
+});
+test('Fisher exact reproduces reference two-sided p-value',()=>{
+ assert.ok(Math.abs(fisherExact(1,9,11,3).p-0.0027594561852200836)<1e-12);assert.throws(()=>fisherExact(-1,2,3,4));assert.equal(fisherExact(1,1,1,1).p,1);
+});
+test('synthetic allocation balances complete blocks and rejects invalid size',()=>{
+ const r=syntheticAllocation(12,4,()=>0.5);assert.equal(new Set(r.map(x=>x.DemoID)).size,12);for(let b=1;b<=3;b++)assert.equal(r.filter(x=>x.Block===b&&x.Arm==='A').length,2);assert.throws(()=>syntheticAllocation(10,4));
+});
+test('integration preview rejects malformed and duplicate headers',()=>{
+ assert.equal(parseSyntheticTable('DEMO_ID,VALUE\nDEMO-1,3').rows[0].VALUE,'3');assert.throws(()=>parseSyntheticTable('A,A\n1,2'));assert.throws(()=>parseSyntheticTable('A,B\n1'));assert.throws(()=>parseSyntheticTable('A,B\n"1",2'));
+});
+test('CRF amendment checks detect nested rule changes and source-linked UAT',()=>{
+ const f:PortableCrfDraft={format:'vilokzent-crf-draft-v1',code:'BASE',visit_code:'V0',visit_day:'0',title:'Baseline',source_ref:'Protocol 3.1',fields:[{key:'x',label:'X',type:'number',required:true,min:0,max:10,source:'§3.1',visible_when:{field:'y',equals:'Yes'}}]};
+ const rows=crfChecks([f]);assert.equal(rows.length,5);assert.equal(rows[0].Source,'§3.1');assert.equal(compareCrfs([f],[f]).length,0);
+ const g=structuredClone(f);g.fields[0].visible_when!.equals='No';assert.equal(compareCrfs([f],[g])[0].Change,'Modified');assert.equal(compareCrfs([f],[])[0].Change,'Removed');
+});
+test('risk flags use only supplied scoped counts and configured threshold',()=>{
+ const rows=riskRows([{id:'1',code:'SITE1'},{id:'2',code:'SITE2'}],[{site_id:'1',queries:4,enrolled:3}],[{site_id:'1',overdue:2}],2);assert.equal(rows[0]['Review flag'],'Review required');assert.equal(rows[1].Overdue,0);assert.throws(()=>riskRows([],[],[],0));
+});
