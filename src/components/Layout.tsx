@@ -1,3 +1,5 @@
+import './workspace.css';
+import {Sun,Moon} from 'lucide-react';
 import React from 'react';
 import {
   LayoutDashboard,
@@ -95,9 +97,16 @@ export const Layout: React.FC<LayoutProps> = ({
   onSignOut,
   onChangePassword,
 }) => {
+  const [dark,setDark]=React.useState(()=>{
+    try {return localStorage.getItem('vilokzent.pmp.theme')==='dark'} catch {return false}
+  });
+  function switchTheme(){
+    setDark(!dark);
+    try {localStorage.setItem('vilokzent.pmp.theme',dark?'light':'dark')} catch { /* Session only */ }
+  }
   const [mobileNav,setMobileNav]=React.useState(false);
   return (
-    <div className="min-h-screen flex bg-slate-50 text-slate-900">
+    <div className={hostedStaging?'vz-shell min-h-screen flex':'min-h-screen flex bg-slate-50 text-slate-900'} data-theme={dark?'dark':'light'}>
       {/* Sidebar */}
       {mobileNav&&<button type="button" aria-label="Close menu" className="md:hidden fixed inset-0 bg-slate-950/40 z-30" onClick={()=>setMobileNav(false)}/>}
       <aside className={`no-print w-64 bg-navy-900 text-slate-100 flex-col shrink-0 border-r border-navy-800 shadow-lg ${mobileNav?'fixed inset-y-0 left-0 z-40 flex':'hidden md:flex'}`}>
@@ -105,7 +114,7 @@ export const Layout: React.FC<LayoutProps> = ({
           <button type="button" aria-label="Close navigation" className="md:hidden float-right text-slate-300" onClick={()=>setMobileNav(false)}><X size={20}/></button>
           <div className="flex items-center gap-2.5">
             <div className="w-9 h-9 rounded-lg bg-teal-500/20 border border-teal-400/40 flex items-center justify-center text-teal-300 font-bold text-sm">
-              PMP
+              {hostedStaging?<span className="vz-letter">V</span>:'PMP'}
             </div>
             <div>
               <h1 className="text-sm font-bold tracking-tight text-white leading-tight">
@@ -141,7 +150,7 @@ export const Layout: React.FC<LayoutProps> = ({
                   const active = activeSection === item.id;
                   return (
                     <button
-                      key={item.id}
+                      key={item.id} aria-current={active?'page':undefined}
                       onClick={() => {onNavigate(item.id);setMobileNav(false);}}
                       className={`w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-xs font-medium transition-all ${
                         active
@@ -188,6 +197,9 @@ export const Layout: React.FC<LayoutProps> = ({
           </div>
 
           <div className="flex items-center gap-3">
+            {hostedStaging&&<button type="button" className="vz-toggle" aria-label="Dark mode" aria-pressed={dark} onClick={switchTheme}>
+              {dark?<Sun size={16}/>:<Moon size={16}/>}{dark?'Light':'Dark'}
+            </button>}
             {currentUser && (
               <div className="hidden sm:flex items-center gap-2 text-xs">
                 <span
@@ -223,3 +235,4 @@ export const Layout: React.FC<LayoutProps> = ({
     </div>
   );
 };
+
