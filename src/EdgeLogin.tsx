@@ -7,6 +7,7 @@ import {portalForRole, type Portal} from './lib/workspace';
 import {PasswordForm} from './components/PasswordForm';
 import {rememberedEmail,setRememberedEmail,offerBrowserPasswordSave,readBrowserPassword} from './lib/rememberLogin';
 import { CLINXEL_PROJECT_URL, setAccessToken, edgeUrl } from './lib/api';
+const Trial38=lazy(()=>import('./pages/Trial38'));
 const App=lazy(()=>import('./App'));
 const Platform=lazy(()=>import('./pages/PlatformWorkspace'));
 type PublicConfig = { projectUrl: string; publishableKey: string; operatorConfigured: boolean };
@@ -16,6 +17,7 @@ const portals=[{id:'site' as const,name:'Site',roles:'PI · CRC',desc:'Patient s
  {id:'sponsor' as const,name:'Sponsor',roles:'Sponsor · Super Admin',desc:'Study oversight, site and team management, approvals and reports.',icon:Building2},
  {id:'owner' as const,name:'Platform Owner',roles:'Master Admin',desc:'Sponsor companies, manual subscriptions, branding and technical support.',icon:ShieldCheck}];
 export default function EdgeLogin() {
+ const [demo38,setDemo38]=useState(false);
  const [mode,setMode]=useState<'pmp'|'platform'>(()=>new URLSearchParams(window.location.search).get('workspace')==='platform'?'platform':'pmp');
  const [attempt,retry]=useState(0);
  const [config,setConfig]=useState<PublicConfig|null>(null),[error,setError]=useState(''),[notice,setNotice]=useState('');
@@ -118,6 +120,7 @@ export default function EdgeLogin() {
   {change&&<div role="dialog" aria-modal="true" aria-label="Change password" className="fixed inset-0 z-[100] bg-slate-950/50 p-4 flex items-center justify-center overflow-auto"><PasswordForm endpoint={mode==='platform'?'/platform/password':undefined} rememberEmail={remember?session.currentUser.email:undefined} onSaved={passwordSaved} onCancel={()=>setChange(false)}/></div>}</WorkspaceTheme>;
  }
  const selected=portals.find(x=>x.id===portal);
+ if(demo38)return <Suspense fallback={<p>Loading demo…</p>}><Trial38 close={()=>setDemo38(false)}/></Suspense>;
  return <main className="vz-login">
   <header className="vz-brand">
    <div className="vz-mark">
@@ -173,6 +176,7 @@ export default function EdgeLogin() {
    <button type="submit" disabled={!config||busy} className="flex gap-2 justify-center items-center w-full p-3.5 rounded-xl bg-blue-700 hover:bg-blue-800 text-white font-semibold disabled:opacity-50"><LockKeyhole size={17}/>{busy?'Signing in…':'Sign in'}</button>
   </form><p className="text-xs text-slate-500 mt-6">Forgot your password? Contact your sponsor administrator for a secure reset.</p>
    </section>}
+   <button type="button" disabled={busy} style={{marginTop:14,color:"#134dbd",fontWeight:700}} onClick={()=>setDemo38(true)}>Presentation demo · V3.8 →</button>
    <footer><AlertTriangle size={16}/> Staging preview — synthetic test data only. Not approved for clinical use.</footer>
   </div>
  </main>

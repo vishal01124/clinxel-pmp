@@ -7,11 +7,26 @@ import { CheckCircle2, Lock, Download, ShieldCheck, AlertTriangle, FileSignature
 import {EdcModal} from './EdcModal';
 import { apiFetch, exportToCsv } from '../lib/api';
 
+function useReviewData<T>(path:string, save:React.Dispatch<React.SetStateAction<T>>) {
+  const [status, setStatus] = useState<'loading'|'failed'|'ready'>('loading');
+  const [version, retry] = React.useReducer((n:number)=>n+1,0);
+  function reload(){setStatus('loading');retry()}
+  useEffect(()=>{
+    let active=true;
+    apiFetch<T>(path).then(result=>{
+      if(active){save(result);setStatus('ready')}
+    }).catch(()=>{if(active)setStatus('failed')});
+    return ()=>{active=false};
+  },[version,path,save]);
+  const notice=status==='loading'?<p role="status">Loading records…</p>:status==='failed'?
+    <div role="alert" className="p-4 bg-rose-50 text-rose-900">Records unavailable. Check access or connection. <button className="underline" onClick={reload}>Retry</button></div>:null;
+  return {notice,reload};
+}
+
 export const DevicesPage: React.FC = () => {
   const [data, setData] = useState<{ brands: any[]; implanted: any[] }>({ brands: [], implanted: [] });
-  useEffect(() => {
-    apiFetch<{ brands: any[]; implanted: any[] }>('/api/devices/ifu').then(setData).catch(() => {});
-  }, []);
+  const {notice} = useReviewData('/api/devices/ifu',setData);
+  if(notice)return notice;
 
   return (
     <div className="space-y-5">
@@ -146,9 +161,8 @@ export const MonitoringPage: React.FC<{canVerify?:boolean;canSign?:boolean;initi
 
 export const DeviationsPage: React.FC = () => {
   const [rows, setRows] = useState<any[]>([]);
-  useEffect(() => {
-    apiFetch<any[]>('/api/deviations').then(setRows).catch(() => {});
-  }, []);
+  const {notice} = useReviewData('/api/deviations',setRows);
+  if(notice)return notice;
   return (
     <div className="space-y-4">
       <h2 className="text-lg font-bold text-navy-900">Protocol Deviation & CAPA Management</h2>
@@ -227,27 +241,29 @@ export const DocumentsPage: React.FC = () => {
 
 export const LocksPage: React.FC = () => {
   const [data, setData] = useState<{ history: any[]; readiness: Record<string, number> }>({ history: [], readiness: {} });
-  const [targetId, setTargetId] = useState('VIS-PAT-001-V0');
+  const [targetId, setTargetId] = useState('');
+  const [saving,setSaving]=useState(false);
   const [action, setAction] = useState('Freeze');
   const [reason, setReason] = useState('');
   const [msg, setMsg] = useState('');
 
-  const load = () => {
-    apiFetch<{ history: any[]; readiness: Record<string, number> }>('/api/locks').then(setData).catch(() => {});
-  };
-  useEffect(load, []);
+  const {notice,reload:load} = useReviewData('/api/locks',setData);
+  if(notice)return notice;
 
   const handleLock = async (e: React.FormEvent) => {
     e.preventDefault();
+    if(saving||!targetId.trim()||!reason.trim())return;
+    setSaving(true);
     setMsg('');
     try {
-      await apiFetch('/api/locks', { method: 'POST', body: JSON.stringify({ lock_level: 'Visit', target_id: targetId, action, reason }) });
+      await apiFetch('/api/locks', { method: 'POST', body: JSON.stringify({ lock_level: 'Visit', target_id: targetId.trim(), action, reason: reason.trim() }) });
       setMsg(`${action} applied to ${targetId}`);
       setReason('');
+      setTargetId('');
       load();
     } catch (e: unknown) {
       setMsg(e instanceof Error ? e.message : 'Lock error');
-    }
+    } finally {setSaving(false)}
   };
 
   return (
@@ -268,7 +284,7 @@ export const LocksPage: React.FC = () => {
       <form onSubmit={handleLock} className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm flex flex-wrap gap-3 items-end text-xs">
         <div>
           <label className="block text-[11px] font-semibold mb-1">Target Visit ID</label>
-          <input value={targetId} onChange={(e) => setTargetId(e.target.value)} className="border rounded-lg px-3 py-2 font-mono" />
+          <input required disabled={saving} placeholder="Enter visit ID" value={targetId} onChange={(e) => setTargetId(e.target.value)} className="border rounded-lg px-3 py-2 font-mono" />
         </div>
         <div>
           <label className="block text-[11px] font-semibold mb-1">Action</label>
@@ -282,7 +298,7 @@ export const LocksPage: React.FC = () => {
           <label className="block text-[11px] font-semibold mb-1">Mandatory Authorization Reason</label>
           <input required value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Document reason..." className="w-full border rounded-lg px-3 py-2" />
         </div>
-        <button type="submit" className="px-4 py-2 bg-navy-900 text-white rounded-lg font-semibold flex items-center gap-1.5">
+        <button disabled={saving||!targetId.trim()||!reason.trim()} type="submit" className="disabled:opacity-50 px-4 py-2 bg-navy-900 text-white rounded-lg font-semibold flex items-center gap-1.5">
           <Lock className="w-3.5 h-3.5" /> Execute
         </button>
       </form>
@@ -342,20 +358,25 @@ export const ReportsPage: React.FC<{canExport?:boolean;canChartExport?:boolean}>
 
 export const AuditTrailPage: React.FC = () => {
   const [rows, setRows] = useState<any[]>([]);
-  useEffect(() => {
-    apiFetch<any[]>('/api/audit-trail').then(setRows).catch(() => {});
-  }, []);
+  const [term,setTerm]=useState('');
+  const {notice} = useReviewData('/api/audit-trail',setRows);
+  const filtered=rows.filter(a=>[a.timestamp,a.user_name,a.user_role,a.action,a.entity_type,a.entity_id,a.reason].join(' ').toLowerCase().includes(term.trim().toLowerCase()));
+  if(notice)return notice;
   return (
     <div className="space-y-4">
       <div className="flex items-center justify-between">
         <div>
-          <h2 className="text-lg font-bold text-navy-900">Immutable Append-Only Audit Trail</h2>
-          <p className="text-xs text-slate-500">Every registration, eCRF edit, query, SDV, signature, and lock is permanently recorded.</p>
+          <h2 className="text-lg font-bold text-navy-900">Audit trail · staging</h2>
+          <p className="text-xs text-slate-500">Review events visible to your role. Retention and completeness require independent validation.</p>
         </div>
-        <button onClick={() => exportToCsv('PMP_Audit_Trail.csv', rows)} className="px-3 py-1.5 rounded-lg border bg-white text-xs font-semibold flex items-center gap-1.5">
+        <button disabled={!filtered.length} onClick={() => exportToCsv('PMP_Audit_Trail.csv', filtered)} className="px-3 py-1.5 rounded-lg border bg-white text-xs font-semibold flex items-center gap-1.5">
           <Download className="w-3.5 h-3.5" /> Export Audit CSV
         </button>
       </div>
+      <label className="block text-sm">Filter loaded events
+        <input type="search" className="border rounded-lg p-2 mx-3" placeholder="Role, ID, date, action or reason" value={term} onChange={e=>setTerm(e.target.value)}/>
+        {filtered.length} of {rows.length} loaded · CSV includes matching events only
+      </label>
       <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-x-auto">
         <table className="w-full text-left text-xs">
           <thead className="bg-slate-50 border-b text-slate-600">
@@ -368,7 +389,7 @@ export const AuditTrailPage: React.FC = () => {
             </tr>
           </thead>
           <tbody className="divide-y">
-            {rows.map((a) => (
+            {filtered.map((a) => (
               <tr key={a.id}>
                 <td className="px-4 py-2.5 font-mono text-[11px] text-slate-500">{a.timestamp}</td>
                 <td className="px-4 py-2.5"><div className="font-semibold">{a.user_name}</div><div className="text-[11px] text-slate-500">{a.user_role}</div></td>
@@ -386,10 +407,8 @@ export const AuditTrailPage: React.FC = () => {
 
 export const Phase0Page: React.FC = () => {
   const [data, setData] = useState<{ rtm: any[]; discrepancies: any[] }>({ rtm: [], discrepancies: [] });
-  const load = () => {
-    apiFetch<{ rtm: any[]; discrepancies: any[] }>('/api/phase0/rtm').then(setData).catch(() => {});
-  };
-  useEffect(load, []);
+  const {notice,reload:load} = useReviewData('/api/phase0/rtm',setData);
+  if(notice)return notice;
 
   const approveDisc = async (id: string) => {
     await apiFetch(`/api/phase0/discrepancies/${id}/approve`, { method: 'POST' });
@@ -472,4 +491,3 @@ export const Phase0Page: React.FC = () => {
     </div>
   );
 };
-
