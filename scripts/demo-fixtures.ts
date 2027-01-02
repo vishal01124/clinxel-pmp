@@ -1,6 +1,6 @@
 /** Synthetic QA fixtures only. No patient names, records, or source protocol. */
 import {createHash} from 'node:crypto';
-import {parseSmartFields,cleanSmartData,type SmartField} from '../server/services/smartCrf.js';
+import {parseSmartFields,cleanSmartData,smartFieldPaths,type SmartField} from '../server/services/smartCrf.js';
 export const sponsorId='673f9ee4-274f-413e-9060-65ed0d041486';
 export const actor='VZ-DEMO-FIXTURE-2027';
 export const stable=(key:string)=>{const h=createHash('sha256').update('VILOKZENT-DEMO-2027-01:'+key).digest('hex').slice(0,32);return h.replace(/^(........)(....)(....)(....)(............)$/,'$1-$2-$3-$4-$5')};
@@ -76,7 +76,7 @@ export function fixtureRows(){
     const raw=blank?{}:status!=='Draft'?values[j]:j===(partial?2:4)?Object.fromEntries(Object.entries(values[j]).slice(0,1)):{};
     const data=cleanSmartData(f.fields,raw,status!=='Draft'),entry=stable(study.code+':entry:'+n+':'+f.code);
     const isVerified=complete||status==='Submitted'&&n%4===0;
-    const sdvData=isVerified?Object.fromEntries(Object.keys(data).map(k=>[k,'Verified'])):{};
+    const sdvData=isVerified?Object.fromEntries(smartFieldPaths(data).map(k=>[k,{status:'Verified',reason:'Imported synthetic QA fixture; not real source verification',actor,revision:1}])):{};
     submitted+=status!=='Draft'?1:0;verified+=complete?1:0;sdv+=isVerified?1:0;
     add('entries',{id:entry,study_id:sid,site_id:site,subject_id:subject,form_id:f.id,data,revision:1,status,sdv:sdvData,verified:isVerified,created_by:actor,updated_at:date(start+f.day)});
     add('entry_versions',{id:stable(entry+':v1'),study_id:sid,site_id:site,entry_id:entry,revision:1,status,data,reason:'Imported synthetic fixture; no actual consent, SDV or signature',actor_id:actor,created_at:date(start+f.day)});

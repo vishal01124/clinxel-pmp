@@ -10,6 +10,6 @@ test('five independent synthetic studies contain 50 participants, complete/parti
   assert.equal(r.forms.filter(x=>x.study_id===id).length,7);
   assert.equal(r.sites.filter(x=>x.study_id===id).length,2);
   assert.equal(r.operations.filter(x=>x.study_id===id).length,24);
-  for(const sub of subjects){const entries=r.entries.filter(x=>x.subject_id===sub.id);assert.equal(entries.length,7);if(sub.status==='Screened')assert.ok(entries.every(x=>x.status==='Draft'&&Object.keys(x.data).length===0));if(sub.status==='Completed')assert.ok(entries.every(x=>x.status==='Attested'&&x.verified));assert.ok(!Object.hasOwn(sub,'name'));}
+  for(const sub of subjects){const entries=r.entries.filter(x=>x.subject_id===sub.id);assert.equal(entries.length,7);if(sub.status==='Screened')assert.ok(entries.every(x=>x.status==='Draft'&&Object.keys(x.data).length===0));if(sub.status==='Completed')assert.ok(entries.every(x=>x.status==='Attested'&&x.verified&&Object.values(x.sdv).every((v:any)=>v.status==='Verified'&&v.revision===1)));assert.ok(!Object.hasOwn(sub,'name'));}
  }
 });

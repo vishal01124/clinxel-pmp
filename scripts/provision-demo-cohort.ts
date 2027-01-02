@@ -1,7 +1,8 @@
 /** Explicit one-time VILOKZENT synthetic cohort provisioning. Not a public endpoint. */
 import pg from 'pg';
-import {readFileSync} from 'node:fs';
-import {randomBytes,publicEncrypt,constants} from 'node:crypto';
+import {readFileSync,mkdirSync,writeFileSync,rmSync} from 'node:fs';
+import {spawnSync} from 'node:child_process';
+import {randomBytes,publicEncrypt,constants,createHash} from 'node:crypto';
 import {actor,definitions,demoAccounts,sponsorId,stable,seedSql} from './demo-fixtures.js';
 const project='evtbgljzklntydjgwqtc';
 let db:pg.Client|undefined,step='configuration';
@@ -17,29 +18,60 @@ async function main(){
  step='one-time auth provisioning';
  const current=(await db.query('SELECT count(*)::int AS n FROM clinxel_platform.company_users WHERE company_id=$1',[sponsorId])).rows[0];
  if(current.n>0){console.log('Demo sponsor is already assigned. Existing credentials were not reset.');return;}
- const access=process.env.SUPABASE_ACCESS_TOKEN;if(!access)throw Error();
- const keysResponse=await fetch('https://api.supabase.com/v1/projects/'+project+'/api-keys?reveal=true',{headers:{Authorization:'Bearer '+access},redirect:'error',signal:AbortSignal.timeout(20000)});
- if(!keysResponse.ok){console.error('Auth key access unavailable (HTTP '+keysResponse.status+'); synthetic cohort remains saved.');throw Error();}
- const keys=await keysResponse.json() as any[];
- const service=keys.find(k=>k.name==='service_role'&&!k.disabled)?.api_key;
- const anon=keys.find(k=>k.name==='anon'&&!k.disabled)?.api_key;
- if(typeof service!=='string'||typeof anon!=='string')throw Error();
+ // Create the reserved synthetic users only through a short-lived Edge Function.
+ // No service-role key is returned to the runner or stored in the repository.
+ if(!process.env.SUPABASE_ACCESS_TOKEN)throw Error();
  const credential='VzDemo!'+randomBytes(16).toString('base64url');
- // Ciphertext only in CI. The ephemeral key is kept outside the repository.
  const encrypted=publicEncrypt({key:readFileSync('scripts/demo-cohort-public.pem'),padding:constants.RSA_PKCS1_OAEP_PADDING,oaepHash:'sha256'},Buffer.from(credential)).toString('base64');
  console.log('DEMO_CREDENTIAL_ENCRYPTED='+encrypted);
  const auth='https://'+project+'.supabase.co/auth/v1';
- const headers={apikey:service,Authorization:'Bearer '+service,'Content-Type':'application/json'};
+ const anon='eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImV2dGJnbGp6a2xudHlkamd3cXRjIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTg1MzM3NjcsImV4cCI6MjExNDEwOTc2N30.jjtn-kTbfIBcBsC3VowUX2zO9knfyVLHRysozSWR08M'; // This is the public client key, never a privileged key.
  const attached:{userId:string;account:typeof demoAccounts[number]}[]=[];
- // Verify no unrelated identity is present before creating any. Never reset an existing identity.
  const existing=await db.query('SELECT count(*)::int AS n FROM auth.users WHERE lower(email)=ANY($1)',[demoAccounts.map(a=>a.email)]);
  if(existing.rows[0].n!==0)throw Error();
- for(const account of demoAccounts){
-  step='create isolated account '+account.role;
-  const r=await fetch(auth+'/admin/users',{method:'POST',headers,body:JSON.stringify({email:account.email,password:credential,email_confirm:true,app_metadata:{vilokzent_demo_2027:true,clinxel_password_change_required:false}}),redirect:'error',signal:AbortSignal.timeout(20000)});
-  if(!r.ok)throw Error();const u=await r.json() as any;if(!u.id||u.email!==account.email||!u.email_confirmed_at)throw Error();
-  attached.push({userId:u.id,account});
+ const nonce=randomBytes(32).toString('hex'),hash=createHash('sha256').update(nonce).digest('hex');
+ const name='vz-demo-bootstrap-'+randomBytes(6).toString('hex'),directory='supabase/functions/'+name,expires=Date.now()+10*60*1000;
+ const code=`const expected=${JSON.stringify(hash)}, expires=${expires}, emails=${JSON.stringify(demoAccounts.map(a=>a.email))};
+ Deno.serve(async(req)=>{
+  const response=(status:number,body:unknown)=>new Response(JSON.stringify(body),{status,headers:{'content-type':'application/json','cache-control':'no-store'}});
+  if(req.method!=='POST'||Date.now()>expires)return response(404,{error:'Unavailable'});
+  const token=req.headers.get('x-vz-bootstrap')||'';
+  if(!/^[a-f0-9]{64}$/.test(token))return response(404,{error:'Unavailable'});
+  const digest=[...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(token)))].map(x=>x.toString(16).padStart(2,'0')).join('');
+  let diff=0;for(let i=0;i<64;i++)diff|=digest.charCodeAt(i)^expected.charCodeAt(i);
+  if(diff!==0)return response(404,{error:'Unavailable'});
+  const body=await req.json().catch(()=>null);
+  if(!body||typeof body.password!=='string'||!/^VzDemo![A-Za-z0-9_-]{20,40}$/.test(body.password))return response(400,{error:'Invalid synthetic credential'});
+  const base=Deno.env.get('SUPABASE_URL'),key=Deno.env.get('SUPABASE_SERVICE_ROLE_KEY');
+  if(base!=='https://${project}.supabase.co'||!key)return response(503,{error:'Wrong project'});
+  const users=[];
+  for(const email of emails){
+   const result=await fetch(base+'/auth/v1/admin/users',{method:'POST',headers:{apikey:key,Authorization:'Bearer '+key,'Content-Type':'application/json'},body:JSON.stringify({email,password:body.password,email_confirm:true,app_metadata:{vilokzent_demo_2027:true,clinxel_password_change_required:false}}),signal:AbortSignal.timeout(10000),redirect:'error'});
+   if(!result.ok)return response(409,{error:'Reserved demo user creation failed',created:users.length});
+   const user=await result.json();if(user.email!==email||!user.id||!user.email_confirmed_at)return response(409,{error:'Identity mismatch',created:users.length});
+   users.push({id:user.id,email});
+  }
+  return response(200,{count:users.length});
+ });`;
+ mkdirSync(directory,{recursive:true});writeFileSync(directory+'/index.ts',code,{mode:0o600});
+ let deployed=false;
+ try{
+  step='deploy time-limited isolated auth bootstrap';
+  const deploy=spawnSync('supabase',['functions','deploy',name,'--project-ref',project,'--no-verify-jwt','--use-api'],{encoding:'utf8',timeout:120000});
+  if(deploy.status!==0)throw Error();deployed=true;
+  step='invoke bounded auth bootstrap';
+  const endpoint='https://'+project+'.supabase.co/functions/v1/'+name;
+  const res=await fetch(endpoint,{method:'POST',headers:{'x-vz-bootstrap':nonce,'Content-Type':'application/json'},body:JSON.stringify({password:credential}),redirect:'error',signal:AbortSignal.timeout(120000)});
+  if(!res.ok){console.error('Isolated bootstrap HTTP '+res.status);throw Error();}
+  const result=await res.json() as any;if(result.count!==demoAccounts.length)throw Error();
+ }finally{
+  if(deployed){const cleanup=spawnSync('supabase',['functions','delete',name,'--project-ref',project,'--yes'],{encoding:'utf8',timeout:120000});if(cleanup.status!==0)console.error('Temporary helper cleanup was not confirmed; hard expiry prevents subsequent requests.');else console.log('Time-limited synthetic identity bootstrap removed.');}
+  rmSync(directory,{recursive:true,force:true});
  }
+ step='verify reserved synthetic identities';
+ const created=await db.query("SELECT id::text,email FROM auth.users WHERE lower(email)=ANY($1) AND raw_app_meta_data->>'vilokzent_demo_2027'='true' AND email_confirmed_at IS NOT NULL",[demoAccounts.map(a=>a.email)]);
+ if(created.rows.length!==demoAccounts.length)throw Error();
+ for(const account of demoAccounts){const user=created.rows.find(u=>u.email===account.email);if(!user)throw Error();attached.push({userId:user.id,account});}
  step='assign study-scoped demo roles';
  await db.query('BEGIN');
  for(const {userId,account} of attached){
