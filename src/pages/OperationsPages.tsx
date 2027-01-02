@@ -1,3 +1,4 @@
+import { expiryReview } from '../lib/documentExpiry';
 import {DocumentBrowser} from '../components/StartupReview';
 import {MonitoringDraft,CapaDraft,LockReview} from '../components/Quality32';
 import {downloadChartWorkbook,pmpReportSheets} from '../lib/operationalReport';
@@ -191,7 +192,8 @@ export const DocumentsPage: React.FC = () => {
   return (
     <div className="space-y-4">
       <h2 className="text-lg font-bold text-navy-900">Study, Site, Patient & Safety Document Repository (eTMF)</h2>
-      {state==='failed'?<p role="alert">Documents unavailable. <button className="underline" onClick={()=>retry(n=>n+1)}>Retry</button></p>:state==='loading'?<p role="status">Loading documents…</p>:<DocumentBrowser docs={docs}>{rows=>(
+      <p className="text-xs text-slate-500">Recorded version labels are shown as filed; linked revision history is not yet available.</p>
+      {state==='failed'?<p role="alert">Documents unavailable. <button className="underline" onClick={()=>retry(n=>n+1)}>Retry</button></p>:state==='loading'?<p role="status">Loading documents…</p>:<DocumentBrowser docs={docs}>{(rows,review)=>(
       <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-x-auto">
         <table className="w-full text-left text-xs">
           <thead className="bg-slate-50 border-b text-slate-600">
@@ -199,6 +201,7 @@ export const DocumentsPage: React.FC = () => {
               <th className="px-4 py-3">Scope</th>
               <th className="px-4 py-3">Category & Title</th>
               <th className="px-4 py-3">File & Version</th>
+              <th className="px-4 py-3">Expiry date / status</th>
               <th className="px-4 py-3">Verification</th>
               <th className="px-4 py-3">Uploaded By</th>
             </tr>
@@ -206,9 +209,10 @@ export const DocumentsPage: React.FC = () => {
           <tbody className="divide-y">
             {rows.map((d) => (
               <tr key={d.id}>
-                <td className="px-4 py-3 font-semibold">{d.scope}</td>
+                <td className="px-4 py-3 font-semibold">{d.scope}<div className="text-slate-500 font-normal">{d.site_id||"No site reference"}</div></td>
                 <td className="px-4 py-3"><div className="font-bold text-navy-900">{d.title}</div><div className="text-slate-500">{d.category}</div></td>
                 <td className="px-4 py-3 font-mono">{d.file_name} {String(d.version??'').trim()?'(v'+d.version+')':'· Version unavailable'}</td>
+                <td className="px-4 py-3">{(()=>{const e=expiryReview(d.expiry_date,review.today,review.horizon);return <><div>{e.state==='Invalid date'?'Invalid date':d.expiry_date?.trim()||'Not recorded'}</div><span className={'font-semibold '+(e.state==='Expired'?'text-rose-700':e.state==='Expiring soon'||e.state==='Due today'?'text-amber-700':'text-slate-600')}>{e.state}{e.days!==null&&e.days!==0?' · '+Math.abs(e.days)+'d '+(e.days<0?'overdue':'remaining'):''}</span></>})()}</td>
                 <td className="px-4 py-3"><span className="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 font-semibold">{d.verification_status}</span></td>
                 <td className="px-4 py-3">{d.uploaded_by}</td>
               </tr>

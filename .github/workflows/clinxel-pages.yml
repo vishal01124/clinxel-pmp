@@ -25,7 +25,7 @@ jobs:
           cache: npm
       - run: npm ci
       - name: Test browser login preferences
-        run: node --import tsx --test tests/remember-login.test.ts tests/registry-guards.test.ts
+        run: node --import tsx --test tests/remember-login.test.ts tests/registry-guards.test.ts tests/startupReview.test.ts tests/visitReview.test.ts tests/quality32.test.ts tests/documentExpiry.test.ts
       - name: Build frontend in verified deployment mode
         run: |
           url="https://evtbgljzklntydjgwqtc.supabase.co/functions/v1/clinxel-api"

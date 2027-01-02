@@ -52,6 +52,8 @@ export function startupRows<T extends Item>(
 }
 export type DocumentRow = {
   scope?: string;
+  site_id?: string | null;
+  expiry_date?: string | null;
   title?: string;
   category?: string;
   file_name?: string;
