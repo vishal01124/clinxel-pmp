@@ -1,3 +1,4 @@
+import {DocumentBrowser} from '../components/StartupReview';
 import {MonitoringDraft,CapaDraft,LockReview} from '../components/Quality32';
 import {downloadChartWorkbook,pmpReportSheets} from '../lib/operationalReport';
 import React, { useEffect, useState } from 'react';
@@ -180,12 +181,17 @@ export const DeviationsPage: React.FC = () => {
 
 export const DocumentsPage: React.FC = () => {
   const [docs, setDocs] = useState<any[]>([]);
+  const [state,status]=useState('loading'),[attempt,retry]=useState(0);
   useEffect(() => {
-    apiFetch<any[]>('/api/documents').then(setDocs).catch(() => {});
-  }, []);
+    let active=true;
+    status('loading');
+    apiFetch<any[]>('/api/documents').then(rows=>{if(active){if(!Array.isArray(rows))throw Error();setDocs(rows);status('ready')}}).catch(()=>{if(active)status('failed')});
+    return ()=>{active=false};
+  }, [attempt]);
   return (
     <div className="space-y-4">
       <h2 className="text-lg font-bold text-navy-900">Study, Site, Patient & Safety Document Repository (eTMF)</h2>
+      {state==='failed'?<p role="alert">Documents unavailable. <button className="underline" onClick={()=>retry(n=>n+1)}>Retry</button></p>:state==='loading'?<p role="status">Loading documents…</p>:<DocumentBrowser docs={docs}>{rows=>(
       <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-x-auto">
         <table className="w-full text-left text-xs">
           <thead className="bg-slate-50 border-b text-slate-600">
@@ -198,11 +204,11 @@ export const DocumentsPage: React.FC = () => {
             </tr>
           </thead>
           <tbody className="divide-y">
-            {docs.map((d) => (
+            {rows.map((d) => (
               <tr key={d.id}>
                 <td className="px-4 py-3 font-semibold">{d.scope}</td>
                 <td className="px-4 py-3"><div className="font-bold text-navy-900">{d.title}</div><div className="text-slate-500">{d.category}</div></td>
-                <td className="px-4 py-3 font-mono">{d.file_name} (v{d.version})</td>
+                <td className="px-4 py-3 font-mono">{d.file_name} {String(d.version??'').trim()?'(v'+d.version+')':'· Version unavailable'}</td>
                 <td className="px-4 py-3"><span className="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 font-semibold">{d.verification_status}</span></td>
                 <td className="px-4 py-3">{d.uploaded_by}</td>
               </tr>
@@ -210,6 +216,7 @@ export const DocumentsPage: React.FC = () => {
           </tbody>
         </table>
       </div>
+      )}</DocumentBrowser>}
     </div>
   );
 };

@@ -1,3 +1,4 @@
+import {StartupReview} from '../components/StartupReview';
 import React,{useEffect,useState} from 'react';
 import { Activity,BookOpen,CalendarCheck,CheckCircle2,ClipboardList,FileCheck,FileText,FolderLock,Info,Lock,Plus,RefreshCw,Wallet,X } from 'lucide-react';
 import {apiFetch} from '../lib/api';
@@ -35,6 +36,7 @@ export function ManagementPage({role}:{role:string}){
   <nav className="bg-white border border-slate-200 rounded-xl p-3 space-y-3"><button className={tab==='overview'?btn:'px-3 py-2 rounded-lg bg-slate-100 text-sm'} onClick={()=>{setTab('overview');setCreate(false);setDetail(null);}}>Overview & inbox</button>{grouped.filter(g=>g.keys.some(k=>data.rules[k])).map(g=><div key={g.title} className="flex gap-2 flex-wrap items-center"><span className="text-xs text-slate-500 font-semibold w-24">{g.title}</span>{g.keys.filter(k=>data.rules[k]).map(k=><button key={k} onClick={()=>{setTab(k);setFilter('');setCreate(false);setDetail(null);setErr('');}} className={tab===k?'px-3 py-1.5 rounded-lg text-xs font-semibold bg-teal-700 text-white':'px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-100 hover:bg-teal-50 text-slate-700'}>{labels[k]}</button>)}</div>)}</nav>
   {err&&<div role="alert" className="bg-rose-50 text-rose-800 p-3 rounded-lg border border-rose-200 text-sm">{err}</div>}
   {tab==='overview'?<>
+   <StartupReview records={records} sites={data.sites} rules={data.rules} open={r=>{setDetail(r);setAction('');setReason('')}}/>
    <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">{[['Awaiting review',pending.length],['My work / review',inbox.length],['Overdue records',overdue.length],['Approved records',records.filter(r=>r.status==='Approved').length]].map(([l,n])=><div key={l} className="bg-white rounded-xl border border-slate-200 p-4"><p className="text-xs text-slate-500">{l}</p><p className="text-3xl font-bold mt-2">{n}</p></div>)}</div>
    {data.rules.budget&&<div className="grid grid-cols-2 gap-3"><div className="bg-white p-4 rounded-xl border"><p className="text-xs text-slate-500">Approved budget</p><strong className="text-xl">{money(amount('budget','Approved'))}</strong></div><div className="bg-white p-4 rounded-xl border"><p className="text-xs text-slate-500">Approved invoices</p><strong className="text-xl">{money(amount('invoice','Approved'))}</strong></div></div>}
    <div className="bg-white rounded-xl border border-slate-200 p-5"><h2 className="font-bold text-slate-900">Action inbox</h2><p className="text-xs text-slate-500 mt-1">In-app notifications · review, submission and deadline alerts</p><div className="divide-y mt-3">{[...new Map([...inbox,...overdue].map(r=>[r.id,r])).values()].map(r=><button key={r.id} onClick={()=>{setTab(r.kind);setDetail(r);setAction('');setReason('');}} className="w-full text-left flex items-center justify-between py-3 gap-2"><span><span className="font-medium text-sm">{r.title}</span><span className="block text-xs text-slate-500">{labels[r.kind]} · {r.due_date||'No deadline'}</span></span><span className={mark(r.status)}>{r.status}</span></button>)}{!inbox.length&&!overdue.length&&<p className="py-5 text-sm text-slate-500">No assigned or overdue actions.</p>}</div></div>
@@ -75,3 +77,4 @@ export function ManagementPage({role}:{role:string}){
   </section></div>}
  </div>;
 }
+
