@@ -37,7 +37,7 @@ try {
   const policies=await client.query("SELECT count(*)::int n FROM pg_policies WHERE schemaname='clinxel_pmp' AND policyname='clinxel_workspace_scope' AND permissive='RESTRICTIVE'");
   if(policies.rows[0].n!==SITE_TABLES.length) throw Error();
   const verified=await client.query("SELECT clinxel_pmp.clinxel_management_version() AS version, (SELECT count(*)::int FROM clinxel_pmp.management_records WHERE id='study-control') AS control");
-  if(verified.rows[0].version!==3||verified.rows[0].control!==1) throw Error();
+  if(verified.rows[0].version!==4||verified.rows[0].control!==1) throw Error();
   // Analysis is private to the verified Edge role; deployment fails if the new
   // projection is publicly executable or its mapping registry lacks RLS.
   const analysis=await client.query(`SELECT

@@ -204,7 +204,7 @@ test('isolated PostgreSQL schema, API reads, linked write workflows and rollback
       scoped=true;
       edgeServer = createEdgeApp().listen(0,'127.0.0.1'); await once(edgeServer,'listening');
       const edgeBase = 'http://127.0.0.1:' + (edgeServer.address() as {port:number}).port + '/clinxel-api';
-      const health=await fetch(edgeBase+'/health');assert.equal(health.status,200);const healthBody=await health.json();assert.equal(healthBody.performanceVersion,1);assert.equal(healthBody.clinicalWorkflowVersion,14);assert.equal(healthBody.portalWorkflowVersion,3);assert.equal(healthBody.enterpriseVersion,2);assert.equal(healthBody.platformVersion,1);assert.equal(healthBody.platformWorklistVersion,1);assert.equal(healthBody.platformClinicalVersion,4);assert.equal(healthBody.platformCommercialVersion,1);assert.equal(healthBody.demoEdcVersion,1);
+      const health=await fetch(edgeBase+'/health');assert.equal(health.status,200);const healthBody=await health.json();assert.equal(healthBody.managementWorkflowVersion,4);assert.equal(healthBody.performanceVersion,1);assert.equal(healthBody.clinicalWorkflowVersion,14);assert.equal(healthBody.portalWorkflowVersion,3);assert.equal(healthBody.enterpriseVersion,2);assert.equal(healthBody.platformVersion,1);assert.equal(healthBody.platformWorklistVersion,1);assert.equal(healthBody.platformClinicalVersion,4);assert.equal(healthBody.platformCommercialVersion,1);assert.equal(healthBody.demoEdcVersion,1);
       assert.equal((await fetch(edgeBase+'/api/users',{headers:{'x-user-id':'USR-01'}})).status,401);
       assert.equal((await fetch(edgeBase+'/api/users',{headers:{Authorization:'Bearer other-token'}})).status,401);
       assert.equal((await fetch(edgeBase+'/api/users',{headers:{Authorization:'Bearer staging-token',Origin:'https://example.org'}})).status,403);
@@ -946,6 +946,46 @@ test('isolated PostgreSQL schema, API reads, linked write workflows and rollback
       assert.equal(savedFollow.visit.visit_status,'Completed');
       // Management workflow, separation of duties and site-scope.
       const management=await edgeApi('/management','sponsor');assert.equal(management.control,'Open');
+      // New operational eTMF versions: explicit family, expiry, retained binary, review and scoped lineage.
+      const pdf=Buffer.from('%PDF-1.4 synthetic filing').toString('base64');
+      const rootFiling={kind:'etmf',site_id:site.id,title:'Synthetic approval letter',payload:{category:'Ethics',reference:'TEST-FILING-V1',version:'1.0',expiryDate:'2027-05-01',fileName:'test-v1.pdf',fileBase64:pdf}};
+      await edgeApi('/management','crc',{...rootFiling,payload:{...rootFiling.payload,expiryDate:'2027-02-30'}},400);
+      const firstDoc=await edgeApi('/management','crc',rootFiling,201);
+      let fileRecords=(await edgeApi('/management','crc')).records;
+      let firstRecord=fileRecords.find((r:any)=>r.id===firstDoc.id);
+      assert.equal(firstRecord.document_family_id,firstDoc.id);assert.equal(firstRecord.document_sequence,1);assert.equal(firstRecord.document_expiry,'2027-05-01');assert.equal(firstRecord.document_previous_id,null);
+      assert.equal(firstRecord.payload.fileBase64,undefined);
+      await edgeApi('/management/'+firstDoc.id+'/transition','crc',{action:'Submit',revision:1,reason:'Synthetic filing'});
+      await edgeApi('/management/'+firstDoc.id+'/transition','cra',{action:'Approve',revision:2,reason:'Independent test review'});
+      const replacement={...rootFiling,payload:{...rootFiling.payload,reference:'TEST-FILING-V2',version:'2.0',expiryDate:'2028-05-01',previousDocumentId:firstDoc.id,versionReason:'Synthetic amendment',fileName:'test-v2.pdf',fileBase64:Buffer.from('%PDF-1.4 synthetic replacement').toString('base64')}};
+      await edgeApi('/management','pi',{...replacement,site_id:site2.id},404);
+      await edgeApi('/management','crc',{...replacement,payload:{...replacement.payload,version:'1.0'}},409);
+      const secondDoc=await edgeApi('/management','crc',replacement,201);
+      await edgeApi('/management','crc',{...replacement,payload:{...replacement.payload,version:'2.1'}},409);
+      fileRecords=(await edgeApi('/management','crc')).records;
+      const secondRecord=fileRecords.find((r:any)=>r.id===secondDoc.id);
+      assert.equal(secondRecord.document_family_id,firstDoc.id);assert.equal(secondRecord.document_previous_id,firstDoc.id);assert.equal(secondRecord.document_sequence,2);assert.equal(secondRecord.status,'Draft');
+      assert.equal(fileRecords.find((r:any)=>r.id===firstDoc.id).status,'Approved');
+      assert.equal((await edgeApi('/management','pi')).records.some((r:any)=>r.id===secondDoc.id),false);
+      await edgeApi('/management/records/'+secondDoc.id+'/file','pi',undefined,404);
+      await edgeApi('/management/records/'+secondDoc.id+'/file','sponsor',undefined,404);
+      const sponsorFile=(await edgeApi('/management','sponsor')).records.find((r:any)=>r.id===secondDoc.id);
+      assert.equal(sponsorFile.payload.fileName,undefined);assert.equal(sponsorFile.payload.fileBase64,undefined);assert.equal(sponsorFile.payload.versionReason,undefined);
+      await edgeApi('/management/'+secondDoc.id+'/transition','crc',{action:'Submit',revision:1,reason:'Synthetic replacement'});
+      await edgeApi('/management/'+secondDoc.id+'/transition','cra',{action:'Return',revision:2,reason:'Synthetic correction required'});
+      const thirdDoc=await edgeApi('/management','crc',{...replacement,payload:{...replacement.payload,previousDocumentId:secondDoc.id,version:'3.0'}},201);
+      await edgeApi('/management/'+secondDoc.id+'/transition','crc',{action:'Submit',revision:3,reason:'Superseded draft'},409);
+      await edgeApi('/management/'+thirdDoc.id+'/transition','crc',{action:'Submit',revision:1,reason:'Synthetic correction'});
+      await edgeApi('/management/'+thirdDoc.id+'/transition','cra',{action:'Approve',revision:2,reason:'Independent acceptance'});
+      fileRecords=(await edgeApi('/management','crc')).records;
+      assert.equal(fileRecords.find((r:any)=>r.id===thirdDoc.id).status,'Approved');
+      assert.equal(fileRecords.find((r:any)=>r.id===secondDoc.id).status,'Returned');
+      assert.equal((await edgeApi('/management/records/'+firstDoc.id+'/file','crc')).base64,pdf);
+      scoped=false;
+      await assert.rejects(db.prepare("UPDATE management_records SET document_expiry='2029-01-01' WHERE id=?").run(firstDoc.id),/immutable/);
+      await assert.rejects(db.prepare("UPDATE management_records SET payload_json='{}' WHERE id=?").run(firstDoc.id),/immutable/);
+      scoped=true;
+
       const budget=await edgeApi('/management','finance',{kind:'budget',title:'Synthetic budget',site_id:site2.id,payload:{reference:'TEST-BUDGET',amount:12000}},201);
       await edgeApi('/management/'+budget.id+'/transition','finance',{action:'Submit',revision:1,reason:'Ready for review'});
       await edgeApi('/management/'+budget.id+'/transition','finance',{action:'Approve',revision:2,reason:'Not allowed'},403);
