@@ -28,7 +28,7 @@ export const FollowupsPage: React.FC<{ initialFilter?: NavFilter; canEdit?: bool
   const [search,setSearch]=useState('');
 
   const load = () => {
-    setLoading(true);setErr('');apiFetch<Array<Record<string, any>>>('/api/followups?visitGroup='+(baselineOnly?'baseline':'followup')).then(setVisits).catch((e) => setErr(e.message)).finally(()=>setLoading(false));
+    setLoading(true);setErr('');apiFetch<Array<Record<string, any>>>('/api/followups?visitGroup='+(baselineOnly?'baseline':initialFilter?.allVisits?'all':'followup')).then(setVisits).catch((e) => setErr(e.message)).finally(()=>setLoading(false));
   };
   useEffect(load, []);
 
@@ -75,7 +75,7 @@ export const FollowupsPage: React.FC<{ initialFilter?: NavFilter; canEdit?: bool
     <div className="space-y-5">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
-          <h2 className="text-lg font-bold text-navy-900">{baselineOnly?'Baseline EDC — V0':'Follow-up EDC — V1–V7'}</h2>
+          <h2 className="text-lg font-bold text-navy-900">{baselineOnly?'Baseline EDC — V0':initialFilter?.allVisits?'All visit records — V0–V7':'Follow-up EDC — V1–V7'}</h2>
           <p className="text-xs text-slate-500">{baselineOnly?'Open the enrolled participant’s V0 for protocol-based data entry or review. Screening and PI-approved enrollment are completed in Patients & Profile.':'Open the scheduled visit to record or review its EDC. Dates are anchored to the index implantation date.'}</p>
         </div>
         <div className="flex items-center gap-1 bg-white border border-slate-200 rounded-lg p-1">

@@ -44,4 +44,5 @@ export interface NavFilter {
   search?: string;
   participantId?: string;
   visitId?: string;
+  allVisits?: boolean;
 }

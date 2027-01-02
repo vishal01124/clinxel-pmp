@@ -213,7 +213,7 @@ export const PatientsPage: React.FC<{ initialFilter?: NavFilter; canEdit?: boole
   };
 
   const filtered = patients.filter((p) => {
-    const matchStatus = statusFilter === 'All' || p.status === statusFilter;
+    const matchStatus = statusFilter === 'All' || (statusFilter === 'All enrolled subjects' ? p.participant_id != null && p.status !== 'Screen Failure' : p.status === statusFilter);
     const q = search.toLowerCase();
     const matchSearch =
       !q ||
@@ -595,6 +595,7 @@ export const PatientsPage: React.FC<{ initialFilter?: NavFilter; canEdit?: boole
         </div>
         <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} className="text-xs bg-white border border-slate-200 rounded-lg px-3 py-2">
           <option value="All">All Statuses</option>
+          <option>All enrolled subjects</option>
           <option value="Active">Active</option>
           <option value="Eligible">PI approved / Eligible</option>
           <option value="Screened">Screened / awaiting review</option>
@@ -619,7 +620,7 @@ export const PatientsPage: React.FC<{ initialFilter?: NavFilter; canEdit?: boole
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100">
-            {filtered.map((p) => (
+            {!filtered.length&&<tr><td colSpan={6} className="p-6 text-center text-slate-500">No participants match this filter.</td></tr>}{filtered.map((p) => (
               <tr
                 key={String(p.id)}
                 onClick={() => {if(!registrationGuard.current.isPending())selectProfile(String(p.id),initialFilter?.tab||'Overview');}}

@@ -509,6 +509,13 @@ test('isolated PostgreSQL schema, API reads, linked write workflows and rollback
       const sponsorDashboard=await edgeApi('/dashboard','sponsor');
       assert.equal(sponsorDashboard.kpis.totalSites,2);assert.equal(sponsorDashboard.kpis.totalEnrolled,2);
       assert.equal(sponsorDashboard.worklist.length,0);
+      assert.equal(sponsorDashboard.charts.siteKpis.length,2);
+      for(const key of ['totalEnrolled','openQueries','overdueQueries','completedVisits','verifiedVisits','upcomingFollowups','overdueFollowups']){
+        assert.equal(sum(sponsorDashboard.charts.siteKpis,key),Number(sponsorDashboard.kpis[key]),'Site drilldown must match study KPI: '+key);
+      }
+      assert.equal(sponsorDashboard.charts.siteKpis.filter((r:any)=>r.status==='Active').length,sponsorDashboard.kpis.activeSites);
+      assert.ok(!JSON.stringify(sponsorDashboard.charts.siteKpis).includes('Synthetic participant'));
+      assert.ok(sponsorDashboard.charts.siteKpis.every((r:any)=>!('participant_id' in r)&&!('participant_record_id' in r)));
       assert.equal(queryCount-before,3,'Hosted dashboard must use just three database statements');
       const insights=await edgeApi('/reports/sponsor-insights','sponsor');
       assert.equal(insights.cohort.enrolled,2);assert.equal(insights.cohort.age_n,2);
@@ -522,6 +529,9 @@ test('isolated PostgreSQL schema, API reads, linked write workflows and rollback
       const crcDashboard=await edgeApi('/dashboard','crc');
       assert.equal(crcDashboard.kpis.totalSites,1);assert.equal(crcDashboard.kpis.totalEnrolled,1);
       assert.equal(crcDashboard.charts.siteRecruitment.length,1);
+      assert.equal(crcDashboard.charts.siteKpis.length,1);
+      assert.equal(crcDashboard.charts.siteKpis[0].site_code,'TEST01');
+      for(const key of ['totalEnrolled','openQueries','overdueQueries','completedVisits','verifiedVisits','upcomingFollowups','overdueFollowups'])assert.equal(sum(crcDashboard.charts.siteKpis,key),Number(crcDashboard.kpis[key]),'Scoped site drilldown '+key);
       assert.equal(queryCount-before,3,'CRC dashboard including worklist must use three database statements');
       before=queryCount;
       const optimizedProfile=await edgeApi('/participants/'+participant.id+'/profile','crc');

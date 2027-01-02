@@ -53,3 +53,20 @@ export function readPortableCrfDraft(raw:string):PortableCrfDraft{
  if(issue)throw Error(issue);
  return {format:'vilokzent-crf-draft-v1',code:readText(d.code,50),visit_code:readText(d.visit_code,50),visit_day:readText(d.visit_day,20),title:readText(d.title,120),source_ref:readText(d.source_ref,200),fields};
 }
+
+// Candidate forms are drafts, never approved protocol requirements or visit assignments.
+export function candidateDraft(candidate:import('./protocolPlanner').ProtocolCandidate,filename:string):PortableCrfDraft {
+ const pages=' · PDF page(s) '+candidate.pages.join(', ');
+ return {format:'vilokzent-crf-draft-v1',code:candidate.code,visit_code:'',visit_day:'',title:candidate.title,source_ref:filename.slice(0,Math.max(0,200-pages.length))+pages,fields:candidate.fields.map(f=>({...f,required:false}))};
+}
+export function draftLibrary(drafts:PortableCrfDraft[]){
+ if(!drafts.length||drafts.length>50)throw Error('A draft library can contain 1–50 forms.');
+ return {format:'vilokzent-crf-library-v1',forms:drafts.map(d=>readPortableCrfDraft(JSON.stringify(d)))};
+}
+export function readDraftLibrary(raw:string):PortableCrfDraft[]{
+ if(raw.length>2000000)throw Error('Choose a CRF library JSON under 2 MB.');
+ const d=JSON.parse(raw);
+ if(d?.format==='vilokzent-crf-draft-v1')return [readPortableCrfDraft(raw)];
+ if(d?.format!=='vilokzent-crf-library-v1'||!Array.isArray(d.forms)||d.forms.length<1||d.forms.length>50)throw Error('Choose a VILOKZENT CRF draft or draft library JSON.');
+ return d.forms.map((f:unknown)=>readPortableCrfDraft(JSON.stringify(f)));
+}

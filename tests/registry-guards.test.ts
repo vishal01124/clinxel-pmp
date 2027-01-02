@@ -126,3 +126,24 @@ test('exported CRF draft round trip preserves source evidence and rejects invali
  assert.throws(()=>readPortableCrfDraft(JSON.stringify({...d,fields:[{...d.fields[0],type:'repeat'}]})));
  assert.throws(()=>readPortableCrfDraft(JSON.stringify({...d,format:'other'})));
 });
+
+import {candidateDraft,draftLibrary,readDraftLibrary} from '../src/lib/crfEditor.js';
+import ProtocolDraft from '../src/pages/ProtocolDraft.js';
+import {WorkspaceDashboard} from '../src/pages/WorkspaceDashboard.js';
+test('CRF Studio exposes manual and PDF paths and preserves a multi-form draft library',()=>{
+ const html=renderToStaticMarkup(createElement(ProtocolDraft,{}));
+ assert.match(html,/Create manual CRF/);assert.match(html,/Generate from protocol PDF/);
+ const plan=planProtocol(['Age and height are recorded.','Systolic blood pressure is measured.','Serious adverse event is reported.']);
+ const drafts=plan.forms.map(f=>candidateDraft(f,'protocol-v1.pdf'));
+ assert.equal(drafts.length,3);
+ assert.ok(drafts.every(d=>d.visit_code===''&&d.visit_day===''&&d.source_ref.includes('PDF page(s)')));
+ assert.ok(drafts.flatMap(d=>d.fields).every(f=>!f.required&&f.source.startsWith('Page ')));
+ assert.deepEqual(readDraftLibrary(JSON.stringify(draftLibrary(drafts))),drafts);
+ assert.deepEqual(readDraftLibrary(JSON.stringify(drafts[0])),[drafts[0]]);
+ assert.throws(()=>readDraftLibrary(JSON.stringify({format:'vilokzent-crf-library-v1',forms:[...drafts,{...drafts[0],fields:[]}]})));
+});
+test('Dashboard metric cards are real keyboard-accessible buttons',()=>{
+ const user={id:'sample',username:'sample',full_name:'Sample',email:'sample@example.invalid',role:'Sponsor',organization:'Synthetic',status:'Active',can_access_pii:0,permissions_json:'{}',delegation_valid_from:'',delegation_valid_to:''};
+ const html=renderToStaticMarkup(createElement(WorkspaceDashboard,{user,onNavigate:()=>{}}));
+ for(const label of ['Active sites','Enrolled subjects','Open queries','Overdue queries'])assert.ok(html.includes('aria-label="'+label+' — view details"'));
+});

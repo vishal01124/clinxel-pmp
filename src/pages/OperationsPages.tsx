@@ -63,10 +63,10 @@ export const DevicesPage: React.FC = () => {
   );
 };
 
-export const MonitoringPage: React.FC<{canVerify?:boolean;canSign?:boolean}> = ({canVerify=true,canSign=true}) => {
+export const MonitoringPage: React.FC<{canVerify?:boolean;canSign?:boolean;initialStatus?:string}> = ({canVerify=true,canSign=true,initialStatus}) => {
   const [data, setData] = useState<{ visits: any[]; pendingSdv: any[] }>({ visits: [], pendingSdv: [] });
   const [msg, setMsg] = useState('');
-  const [reviewId,setReviewId]=useState(''),[filter,setFilter]=useState(''),[statusFilter,setStatusFilter]=useState('All');
+  const [reviewId,setReviewId]=useState(''),[filter,setFilter]=useState(''),[statusFilter,setStatusFilter]=useState(initialStatus||'All');
   const load = () => {
     apiFetch<{ visits: any[]; pendingSdv: any[] }>('/api/monitoring').then(setData).catch(e => setMsg(e.message));
   };

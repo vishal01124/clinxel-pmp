@@ -3,7 +3,7 @@ import {suggest} from '../lib/drafting';
 import {planProtocol,type ProtocolCandidate} from '../lib/protocolPlanner';
 import type {SuggestedField} from '../lib/advancedStudy';
 type Scan={text:string;preview:string;confidence:number};
-export default function ProtocolPdf({apply}:{apply:(fields:SuggestedField[],page:number,candidate?:ProtocolCandidate)=>void}){
+export default function ProtocolPdf({apply,generateLibrary}:{apply:(fields:SuggestedField[],page:number,candidate?:ProtocolCandidate,filename?:string)=>void;generateLibrary?:(forms:ProtocolCandidate[],filename:string)=>void}){
  const [pages,set]=useState<string[]>([]),[n,select]=useState(1),[text,edit]=useState(''),[busy,lock]=useState(false),[msg,status]=useState('');
  const [file,setFile]=useState<File|null>(null),[scans,setScans]=useState<Record<number,Scan>>({}),[checked,check]=useState(false);
  const [batch,setBatch]=useState<Record<number,string>>({});
@@ -25,7 +25,7 @@ export default function ProtocolPdf({apply}:{apply:(fields:SuggestedField[],page
      const page=await doc.getPage(i),content=await page.getTextContent();
      rows.push(content.items.map(item=>'str' in item?item.str+(item.hasEOL?'\n':' '):'').join('').trim());page.cleanup()
     }
-    set(rows);setFile(file);select(1);edit(rows[0]);status('PDF read. Suggested CRFs are ready below. Read any scanned pages with OCR for additional coverage.')
+    set(rows);setFile(file);select(1);edit(rows[0]);generateLibrary?.(planProtocol(rows).forms,file.name);status('PDF read. Suggested CRFs are ready below. Read any scanned pages with OCR for additional coverage.')
    }finally{await task.destroy()}
   }catch(e){status((e as Error).message)}finally{lock(false)}
  }
@@ -42,15 +42,17 @@ export default function ProtocolPdf({apply}:{apply:(fields:SuggestedField[],page
   if(!file||busy||!plan.unreadable.length)return;
   const controller=new AbortController();active.current=controller;lock(true);
   let failed=0,done=0;
+  const recognized:Record<number,string>={...batch};
   try{
    const {readScannedPage}=await import('../lib/protocolOcr');
    for(const page of plan.unreadable){
     controller.signal.throwIfAborted();
     try{
      const result=await readScannedPage(file,page,m=>status('OCR page '+page+' / '+pages.length+' · '+m),controller.signal);
-     setBatch(old=>({...old,[page]:result.text}));done++;
+     recognized[page]=result.text;setBatch(old=>({...old,[page]:result.text}));done++;
     }catch(e){if(controller.signal.aborted)throw e;failed++;}
    }
+   if(done)generateLibrary?.(planProtocol(pages.map((p,i)=>scans[i+1]?.text??recognized[i+1]??p),new Set([...Object.keys(scans),...Object.keys(recognized)].map(Number))).forms,file.name);
    status('OCR finished: '+done+' page(s) read, '+failed+' unreadable. Verify OCR evidence against the original PDF.');
   }catch(e){status(controller.signal.aborted?'OCR cancelled. Completed pages are retained.':(e as Error).message)}
   finally{active.current=null;lock(false)}
@@ -58,7 +60,7 @@ export default function ProtocolPdf({apply}:{apply:(fields:SuggestedField[],page
  async function run(){
   if(busy||!text.trim()||((scan||batch[n])&&!checked))return;
   lock(true);
-  try{const fields=await suggest(text,n,status);apply(fields,n);status(fields.length+' source-matched suggestions. Review for omissions and verify each type.')}
+  try{const fields=await suggest(text,n,status);apply(fields,n,undefined,file?.name);status(fields.length+' source-matched suggestions. Review for omissions and verify each type.')}
   catch(e){status((e as Error).message)}finally{lock(false)}
  }
  return <section className="rounded-xl border bg-slate-50 p-4 space-y-3 text-sm"><h3 className="font-bold">Protocol PDF → Suggested CRFs</h3>
@@ -75,11 +77,12 @@ export default function ProtocolPdf({apply}:{apply:(fields:SuggestedField[],page
  {plan.unreadable.length>0&&<div className="bg-amber-50 border border-amber-200 p-3 rounded-lg space-y-2"><p>{plan.unreadable.length} page(s) have no readable text. English OCR can read these locally; this may take time.</p><button type="button" className="bg-teal-700 text-white rounded-lg px-3 py-2" onClick={readAll}>Read all scanned pages &amp; update suggestions</button></div>}
  {Object.keys(batch).length>0&&<p className="text-amber-800">OCR matches are unverified. Open the original PDF or use page OCR below to check source images.</p>}
  {!plan.forms.length&&<p>No supported field phrases found yet. Try OCR, optional AI or manual specifications.</p>}
+ {generateLibrary&&plan.forms.length>0&&<button type="button" className="border border-teal-600 text-teal-800 font-semibold rounded-lg px-3 py-2" onClick={()=>generateLibrary(plan.forms,file?.name||'Protocol PDF')}>Add all suggested CRFs to draft library</button>}
  <div className="grid lg:grid-cols-2 gap-3">{plan.forms.map(form=><article key={form.code} className="border rounded-xl p-3 space-y-2">
  <div className="flex justify-between items-start gap-2"><h5 className="font-semibold">{form.title}</h5><span className="text-xs whitespace-nowrap">{form.fields.length} fields</span></div>
  <p className="text-xs text-slate-500">Evidence pages: {form.pages.join(', ')} · Visit assignment required</p>
  <details><summary className="cursor-pointer text-teal-800">Review matched fields and sources</summary><ul className="space-y-2 mt-2">{form.fields.map(f=><li key={f.key}><strong>{f.label}</strong><p className="text-xs text-slate-600">{f.source}</p></li>)}</ul></details>
- <button type="button" className="bg-teal-700 text-white rounded-lg px-3 py-2" onClick={()=>apply(form.fields,form.pages[0],form)}>Generate / edit CRF draft</button>
+ <button type="button" className="bg-teal-700 text-white rounded-lg px-3 py-2" onClick={()=>apply(form.fields,form.pages[0],form,file?.name)}>Generate / edit CRF draft</button>
  </article>)}</div></div>
  <details><summary className="cursor-pointer font-semibold">Optional: inspect a PDF page, OCR or use on-device AI</summary><div className="space-y-3 pt-3"><label className="block">Page <select className="border p-2 rounded-lg" value={n} onChange={e=>{const next=Number(e.target.value);select(next);edit(scans[next]?.text??batch[next]??pages[next-1]);check(false);status('')}}>{pages.map((p,i)=><option key={i} value={i+1}>{i+1} / {pages.length} · {(scans[i+1]||batch[i+1])?'OCR ready':p.slice(0,55)||'Scanned / no text'}</option>)}</select></label>
  <button type="button" className="border border-teal-600 rounded-lg px-4 py-2 font-semibold text-teal-800" onClick={read}>{scan?'Read page again with OCR':'Read page with OCR'}</button>

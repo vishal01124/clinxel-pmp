@@ -62,7 +62,7 @@ export const QueriesPage: React.FC<{ initialFilter?: NavFilter;canRespond?:boole
   };
 
   const reopen=async(e:React.FormEvent)=>{e.preventDefault();if(!selectedQuery||!reopenReason.trim())return;try{await apiFetch('/api/queries/'+selectedQuery.id+'/reopen',{method:'POST',body:JSON.stringify({reason:reopenReason})});setReopenReason('');openThread({...selectedQuery,status:'Reopened'});load();}catch(e){setErr((e as Error).message)}};
-  const filtered = queries.filter((q) => statusFilter === 'All' || q.status === statusFilter);
+  const filtered = queries.filter((q) => statusFilter === 'All' || (statusFilter==='Open queries' ? ['Open','Assigned','Pending Site Response','Reopened'].includes(q.status) : statusFilter==='Overdue queries' ? Boolean(q.due_date)&&q.due_date<new Date().toISOString().slice(0,10)&&!['Closed','Cancelled'].includes(q.status) : q.status === statusFilter));
 
   return (
     <div className="space-y-5">
@@ -74,6 +74,8 @@ export const QueriesPage: React.FC<{ initialFilter?: NavFilter;canRespond?:boole
         {canManage&&<button onClick={beginQuery} className="bg-teal-600 text-white rounded-lg text-xs font-semibold px-3 py-2">Raise query</button>}
         <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} className="text-xs bg-white border border-slate-200 rounded-lg px-3 py-2">
           <option value="All">All Statuses</option>
+          <option>Open queries</option>
+          <option>Overdue queries</option>
           <option value="Open">Open</option>
           <option value="Answered">Answered</option>
           <option value="Reopened">Reopened</option>
@@ -97,7 +99,7 @@ export const QueriesPage: React.FC<{ initialFilter?: NavFilter;canRespond?:boole
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {filtered.map((q) => (
+              {!filtered.length&&<tr><td colSpan={5} className="p-6 text-center text-slate-500">No queries match this filter.</td></tr>}{filtered.map((q) => (
                 <tr key={q.id} onClick={() => openThread(q)} className="hover:bg-teal-50/40 cursor-pointer">
                   <td className="px-4 py-3 font-mono font-bold text-navy-900">{q.id}</td>
                   <td className="px-4 py-3">

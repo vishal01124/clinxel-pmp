@@ -1,9 +1,11 @@
 import React, { useEffect, useState } from 'react';
 import { Building2, Plus, CheckCircle2, Clock } from 'lucide-react';
 import { apiFetch } from '../lib/api';
+import type {NavFilter} from '../types';
 
-export const SitesPage: React.FC<{canManage?:boolean}> = ({canManage=true}) => {
+export const SitesPage: React.FC<{canManage?:boolean; initialFilter?:NavFilter}> = ({canManage=true,initialFilter}) => {
   const [sites, setSites] = useState<Array<Record<string, unknown>>>([]);
+  const [statusFilter,setStatusFilter]=useState(initialFilter?.status||'All');
   const [showAdd, setShowAdd] = useState(false);
   const [form, setForm] = useState({
     site_code: '',
@@ -73,6 +75,7 @@ export const SitesPage: React.FC<{canManage?:boolean}> = ({canManage=true}) => {
         </form>
       )}
 
+      <label className="flex items-center gap-2 text-sm">Site status <select className="border rounded-lg p-2 bg-white" value={statusFilter} onChange={e=>setStatusFilter(e.target.value)}>{[...new Set(['All','Active','Pending Approval',...sites.map(s=>String(s.status))])].map(s=><option key={s}>{s}</option>)}</select></label>
       <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-x-auto">
         <table className="w-full text-left text-xs">
           <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
@@ -86,7 +89,7 @@ export const SitesPage: React.FC<{canManage?:boolean}> = ({canManage=true}) => {
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100">
-            {sites.map((s) => (
+            {!sites.some(s=>statusFilter==='All'||s.status===statusFilter)&&<tr><td colSpan={6} className="p-6 text-center text-slate-500">No sites match this filter.</td></tr>}{sites.filter(s=>statusFilter==='All'||s.status===statusFilter).map((s) => (
               <tr key={String(s.id)} className="hover:bg-slate-50/80">
                 <td className="px-4 py-3 font-mono font-bold text-navy-900 flex items-center gap-1.5">
                   <Building2 className="w-3.5 h-3.5 text-teal-600" />

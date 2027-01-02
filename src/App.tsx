@@ -1,4 +1,4 @@
-import React, { lazy,Suspense,useEffect,useState } from 'react';
+import React, { lazy,Suspense,useEffect,useRef,useState } from 'react';
 import { apiFetch, setApiUserId, isHostedStaging } from './lib/api';
 import { NavFilter, NavSection, UserAccount } from './types';
 import { ROLE_NAV } from './lib/workspace';
@@ -25,6 +25,7 @@ const AuditTrailPage=lazy(()=>import('./pages/OperationsPages').then(m=>({defaul
 const Phase0Page=lazy(()=>import('./pages/OperationsPages').then(m=>({default:m.Phase0Page})));
 
 export function App({onSignOut,onChangePassword,initialSession}: {onSignOut?: () => void;onChangePassword?:()=>void;initialSession?:{users:UserAccount[];currentUser:UserAccount}} = {}) {
+  const crfUnsaved=useRef(false);
   const [section, setSection] = useState<NavSection>('dashboard');
   const [filter, setFilter] = useState<NavFilter | undefined>(undefined);
   const [users, setUsers] = useState<UserAccount[]>(initialSession?.users||[]);
@@ -53,6 +54,7 @@ export function App({onSignOut,onChangePassword,initialSession}: {onSignOut?: ()
 
   const handleNavigate = (next: NavSection, nextFilter?: NavFilter) => {
     if(isHostedStaging&&!(ROLE_NAV[currentUser?.role||'']||[]).includes(next)) return;
+    if(section==='crfStudio'&&next!==section&&crfUnsaved.current&&!window.confirm('Unsaved CRF drafts may be lost. Download the draft library first. Leave this page?'))return;
     setSection(next);
     setFilter(nextFilter);
   };
@@ -67,7 +69,7 @@ export function App({onSignOut,onChangePassword,initialSession}: {onSignOut?: ()
       currentUser={currentUser}
       onSwitchUser={handleSwitchUser}
       hostedStaging={isHostedStaging}
-      onSignOut={onSignOut}
+      onSignOut={()=>{if(!crfUnsaved.current||window.confirm('Unsaved CRF drafts may be lost. Sign out?'))onSignOut?.()}}
       onChangePassword={onChangePassword}
     >
       <Suspense fallback={<div className="p-6 bg-white rounded-xl border text-sm text-slate-500" role="status">Opening module…</div>}><div key={refreshKey}>
@@ -75,17 +77,17 @@ export function App({onSignOut,onChangePassword,initialSession}: {onSignOut?: ()
         {section==='management'&&isHostedStaging&&<ManagementPage role={role}/>}
         {section==='access'&&isHostedStaging&&role==='System Administrator'&&<AccessDirectoryPage/>}
         {section==='access'&&isHostedStaging&&role==='Sponsor'&&<SponsorCroDirectory/>}
-        {section === 'sites' && <SitesPage canManage={canManage} />}
+        {section === 'sites' && <SitesPage initialFilter={filter} canManage={canManage} />}
         {section === 'patients' && <PatientsPage key={filter?.participantId||filter?.tab||"registry"} initialFilter={filter} canEdit={canEdit} canEnterEdc={canEnterEdc} canReview={isHostedStaging&&role==='Principal Investigator'} />}
         {section === 'baseline' && <FollowupsPage key='baseline' baselineOnly canEdit={canEnterEdc} canContact={false}/>}{section === 'followups' && <FollowupsPage key='followups' initialFilter={filter} canEdit={canEnterEdc} canContact={canEdit} />}
         {section === 'queries' && <QueriesPage initialFilter={filter} canRespond={canEnterEdc} canManage={canQuery} />}
         {section === 'safety' && <SafetyPage initialFilter={filter} canEdit={canEdit} />}
         {section === 'devices' && <DevicesPage />}
-        {section === 'monitoring' && <MonitoringPage canVerify={!isHostedStaging||role==='Clinical Research Associate'} canSign={!isHostedStaging} />}
+        {section === 'monitoring' && <MonitoringPage initialStatus={filter?.status} canVerify={!isHostedStaging||role==='Clinical Research Associate'} canSign={!isHostedStaging} />}
         {section === 'deviations' && <DeviationsPage />}
         {section === 'documents' && <DocumentsPage />}
         {section === 'locks' && <LocksPage />}
-        {['Sponsor','System Administrator'].includes(role)&&section==='crfStudio'&&<div className="space-y-4"><div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-white p-4"><div><h2 className="font-bold text-lg">CRF Studio</h2><p className="text-sm text-slate-600">Create a protocol-based CRF draft for a new study.</p></div><a className="rounded-lg border px-4 py-2 text-sm font-semibold text-teal-800" href="?workspace=platform" target="_blank" rel="noopener noreferrer">Open multi-study platform</a></div><ProtocolDraft saveUnavailable="The existing PMP-001 study uses its approved fixed CRFs. Draft design and export are available here."/></div>}
+        {['Sponsor','System Administrator'].includes(role)&&section==='crfStudio'&&<div className="space-y-4"><div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-white p-4"><div><h2 className="font-bold text-lg">CRF Studio</h2><p className="text-sm text-slate-600">Create a protocol-based CRF draft for a new study.</p></div><a className="rounded-lg border px-4 py-2 text-sm font-semibold text-teal-800" href="?workspace=platform" target="_blank" rel="noopener noreferrer">Open multi-study platform</a></div><ProtocolDraft onDirtyChange={v=>{crfUnsaved.current=v}} saveUnavailable="The existing PMP-001 study uses its approved fixed CRFs. Draft design and export are available here."/></div>}
         {['Sponsor','System Administrator'].includes(role)&&section==='analysis'&&<SponsorInsights mode='analysis'/>}
         {['Sponsor','System Administrator'].includes(role)&&section==='quality'&&<SponsorInsights mode='quality'/>}
         {['Sponsor','System Administrator'].includes(role)&&section==='demo'&&<SponsorInsights mode='demo'/>}

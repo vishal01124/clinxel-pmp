@@ -18,7 +18,7 @@ const modules: Record<NavSection, { title: string; description: string }> = {
   deviations: { title: 'Deviations & CAPA', description: 'Protocol deviations and corrective/preventive action.' },
   documents: { title: 'eTMF & Documents', description: 'Study document records and tracking.' },
   locks: { title: 'Freeze & DB Lock', description: 'Controlled record freeze and lock workflows.' },
-  crfStudio: {title:'Protocol PDF to CRF',description:'Available to authorized sponsor and study design accounts after sign-in.'},
+  crfStudio: {title:'CRF Studio',description:'Available to authorized sponsor and study design accounts after sign-in.'},
   analysis: {title:'Statistical Analysis Engine',description:'Authenticated aggregate descriptive analysis.'},
   quality: {title:'Data Quality Center',description:'Authenticated site-level quality oversight.'},
   demo: {title:'Demo Mode',description:'Isolated synthetic sponsor scenarios.'},

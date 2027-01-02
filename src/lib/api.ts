@@ -1,7 +1,7 @@
 /// <reference types="vite/client" />
 export const CLINXEL_PROJECT_URL = 'https://evtbgljzklntydjgwqtc.supabase.co';
 export const CLINXEL_EDGE_URL = CLINXEL_PROJECT_URL + '/functions/v1/clinxel-api';
-export const isHostedStaging = import.meta.env.MODE === 'edge-staging';
+export const isHostedStaging = import.meta.env?.MODE === 'edge-staging';
 let accessToken = '';
 let generation=0;
 const pendingReads=new Map<string,Promise<any>>();

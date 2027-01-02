@@ -306,7 +306,7 @@ apiRouter.get('/dashboard', route(async (req: Request, res: Response) => {
   `).get(today, today, in30Days, today, today, today, in7Days, today)) as Record<string,unknown>;
   if(process.env.PMP_MODE!=='edge-staging'||['System Administrator','Sponsor'].includes(req.authUser!.role))kpis.enrolmentTarget=1500;
 
-  const {siteRecruitment,disposition,visitCompletion,queryByStatus,worklist,recruitmentTrend}=await readBundle({
+  const {siteRecruitment,disposition,visitCompletion,queryByStatus,worklist,recruitmentTrend,siteKpis}=await readBundle({
     ...(process.env.PMP_MODE==="edge-staging"&&SINGLE_SITE_ROLES.includes(req.authUser!.role)?{worklist:{sql:"SELECT p.id,p.screening_id,p.status,s.site_code FROM participants p JOIN sites s ON s.id=p.site_id WHERE p.status IN ('Screened','Eligible') ORDER BY p.created_at DESC"}}:{}),
     siteRecruitment:{sql:`
     SELECT s.site_code, s.hospital_name, s.city, s.enrolment_target,
@@ -316,6 +316,31 @@ apiRouter.get('/dashboard', route(async (req: Request, res: Response) => {
     GROUP BY s.id
     ORDER BY s.site_code
   `},
+    // Site-level summaries only; normal database actor policies continue to scope every table.
+    siteKpis:{sql:`
+      SELECT s.site_code,s.hospital_name,s.status,s.enrolment_target,
+        COALESCE(p.enrolled,0) AS "totalEnrolled",
+        COALESCE(q.open_queries,0) AS "openQueries",
+        COALESCE(q.overdue_queries,0) AS "overdueQueries",
+        COALESCE(v.completed,0) AS "completedVisits",
+        COALESCE(v.verified,0) AS "verifiedVisits",
+        COALESCE(v.upcoming,0) AS "upcomingFollowups",
+        COALESCE(v.overdue,0) AS "overdueFollowups"
+      FROM sites s
+      LEFT JOIN (SELECT site_id,COUNT(*) FILTER(WHERE participant_id IS NOT NULL AND status != 'Screen Failure') AS enrolled
+        FROM participants GROUP BY site_id) p ON p.site_id=s.id
+      LEFT JOIN (SELECT site_id,
+        COUNT(*) FILTER(WHERE status IN ('Open','Assigned','Pending Site Response','Reopened')) AS open_queries,
+        COUNT(*) FILTER(WHERE due_date < ? AND status NOT IN ('Closed','Cancelled')) AS overdue_queries
+        FROM queries GROUP BY site_id) q ON q.site_id=s.id
+      LEFT JOIN (SELECT p.site_id,
+        COUNT(*) FILTER(WHERE v.visit_status='Completed') AS completed,
+        COUNT(*) FILTER(WHERE v.visit_status='Completed' AND v.sdv_status='Verified') AS verified,
+        COUNT(*) FILTER(WHERE v.target_date > ? AND v.target_date <= ? AND v.visit_status NOT IN ('Completed','Missed')) AS upcoming,
+        COUNT(*) FILTER(WHERE v.window_close_date < ? AND v.visit_status NOT IN ('Completed','Missed')) AS overdue
+        FROM visits v JOIN participants p ON p.id=v.participant_record_id GROUP BY p.site_id) v ON v.site_id=s.id
+      ORDER BY s.site_code
+    `,params:[today,today,in30Days,today]},
     recruitmentTrend:{sql:"SELECT substr(enrolment_date,1,7) AS month, count(*) AS enrolled FROM participants WHERE participant_id IS NOT NULL AND enrolment_date IS NOT NULL AND status<>'Screen Failure' GROUP BY substr(enrolment_date,1,7) ORDER BY month"},
     disposition:{sql:`
     SELECT status, COUNT(*) as count FROM participants GROUP BY status
@@ -334,7 +359,7 @@ apiRouter.get('/dashboard', route(async (req: Request, res: Response) => {
   `}
   });
 
-  res.json({ kpis, charts: { siteRecruitment, disposition, visitCompletion, queryByStatus,recruitmentTrend },worklist:worklist||[] });
+  res.json({ kpis, charts: { siteRecruitment, disposition, visitCompletion, queryByStatus,recruitmentTrend,siteKpis },worklist:worklist||[] });
 }));
 
 // ==========================================
