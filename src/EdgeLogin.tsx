@@ -1,3 +1,4 @@
+import './crystal-login.css';
 import { useEffect, useState, useRef, lazy, Suspense } from 'react';
 import { ShieldCheck, LockKeyhole, ArrowLeft, ArrowRight, Hospital, BriefcaseBusiness, Building2, Eye, EyeOff, Activity, AlertTriangle } from 'lucide-react';
 import type {UserAccount} from './types';
@@ -9,10 +10,10 @@ const App=lazy(()=>import('./App'));
 const Platform=lazy(()=>import('./pages/PlatformWorkspace'));
 type PublicConfig = { projectUrl: string; publishableKey: string; operatorConfigured: boolean };
 type Session={users:UserAccount[];currentUser:UserAccount;portals?:string[];operator?:boolean;memberships?:any[];grants?:any[]};
-const portals=[{id:'site' as const,name:'Site',roles:'PI · CRC',desc:'Patient screening, EDC, follow-ups and site-level clinical review.',icon:Hospital,style:'bg-teal-50 text-teal-700'},
- {id:'cro' as const,name:'CRO',roles:'CRA · Project team',desc:'Monitoring, data management, quality, safety and study operations.',icon:BriefcaseBusiness,style:'bg-sky-50 text-sky-700'},
- {id:'sponsor' as const,name:'Sponsor',roles:'Sponsor · Super Admin',desc:'Study oversight, site and team management, approvals and reports.',icon:Building2,style:'bg-indigo-50 text-indigo-700'},
- {id:'owner' as const,name:'Platform Owner',roles:'Master Admin',desc:'Sponsor companies, manual subscriptions, branding and technical support.',icon:ShieldCheck,style:'bg-slate-100 text-slate-800'}];
+const portals=[{id:'site' as const,name:'Site',roles:'PI · CRC',desc:'Patient screening, EDC, follow-ups and site-level clinical review.',icon:Hospital},
+ {id:'cro' as const,name:'CRO',roles:'CRA · Project team',desc:'Monitoring, data management, quality, safety and study operations.',icon:BriefcaseBusiness},
+ {id:'sponsor' as const,name:'Sponsor',roles:'Sponsor · Super Admin',desc:'Study oversight, site and team management, approvals and reports.',icon:Building2},
+ {id:'owner' as const,name:'Platform Owner',roles:'Master Admin',desc:'Sponsor companies, manual subscriptions, branding and technical support.',icon:ShieldCheck}];
 export default function EdgeLogin() {
  const [mode,setMode]=useState<'pmp'|'platform'>(()=>new URLSearchParams(window.location.search).get('workspace')==='platform'?'platform':'pmp');
  const [attempt,retry]=useState(0);
@@ -116,41 +117,62 @@ export default function EdgeLogin() {
   {change&&<div role="dialog" aria-modal="true" aria-label="Change password" className="fixed inset-0 z-[100] bg-slate-950/50 p-4 flex items-center justify-center overflow-auto"><PasswordForm endpoint={mode==='platform'?'/platform/password':undefined} rememberEmail={remember?session.currentUser.email:undefined} onSaved={passwordSaved} onCancel={()=>setChange(false)}/></div>}</>;
  }
  const selected=portals.find(x=>x.id===portal);
- return <main className="min-h-screen bg-[#f3f7fa] text-slate-900 flex flex-col">
- <header className="max-w-7xl w-full mx-auto flex items-center justify-between px-5 sm:px-10 py-6">
-  <div className="flex items-center gap-3"><div className="bg-navy-900 text-white p-2.5 rounded-xl"><Activity size={25}/></div><div><h1 className="text-xl font-bold tracking-tight text-navy-900">VILOKZENT</h1><p className="text-[11px] text-slate-500">Clinical research management</p></div></div>
-  <span className="hidden sm:flex items-center gap-2 text-xs text-slate-600"><ShieldCheck size={17} className="text-teal-700"/>Secure study workspace</span>
- </header>
- {!selected?<div className="flex-1 flex items-center px-5 sm:px-10 py-10"><section className="w-full max-w-6xl mx-auto">
-  <div className="rounded-3xl overflow-hidden bg-navy-900 px-7 py-10 md:px-12 md:py-14 relative text-white">
-   <div className="absolute right-0 top-0 h-full w-1/2 opacity-30 bg-gradient-to-l from-teal-500/30 to-transparent pointer-events-none"/>
-   <div className="relative max-w-2xl"><p className="text-sm font-medium text-teal-300">{mode==='platform'?'Integrated CTMS · EDC · eTMF':'CLINEXEL-PMP-001 · Version 2.0'}</p><h2 className="text-3xl sm:text-4xl font-bold mt-3 tracking-tight">Your clinical study workspace</h2><p className="text-slate-300 mt-3 text-base max-w-xl leading-relaxed">Select your organization to sign in using your assigned email and password.</p></div>
-  </div>
-  <div className="mt-6 flex flex-wrap gap-2" aria-label="Workspace mode">{([ ['pmp','Existing PMP-001 study'],['platform','Multi-study platform'] ] as const).map(([key,label])=><button key={key} onClick={()=>{setMode(key);if(config)setError('');}} className={'px-4 py-2.5 rounded-xl border text-sm font-semibold '+(mode===key?'bg-teal-700 border-teal-700 text-white':'bg-white text-slate-700')}>{label}</button>)}</div><div className="mt-5 grid md:grid-cols-3 xl:grid-cols-4 gap-4 sm:gap-5">{portals.filter(p=>p.id!=='owner'||mode==='platform').map(p=><button key={p.id} onClick={()=>openPortal(p.id)} className="group bg-white border border-slate-200 rounded-2xl p-6 text-left shadow-sm transition-colors hover:border-teal-500 focus-visible:ring-2 focus-visible:ring-teal-500"><div className={'w-12 h-12 rounded-xl flex items-center justify-center '+p.style}><p.icon size={25}/></div><h3 className="mt-5 text-2xl font-bold text-navy-900">{p.name}</h3><p className="text-xs font-semibold text-teal-700 mt-1">{p.roles}</p><p className="mt-3 text-sm leading-relaxed text-slate-600 min-h-[60px]">{p.desc}</p><div className="pt-5 mt-4 border-t flex items-center justify-between text-sm font-semibold text-teal-800">Open portal <ArrowRight size={18}/></div></button>)}</div>
-  {error&&<p role="alert" className="text-rose-700 text-sm mt-3">{error}</p>}
- </section></div>:<div className="flex-1 px-5 sm:px-10 py-8 flex items-center justify-center"><section className="grid lg:grid-cols-[1fr_440px] max-w-5xl w-full bg-white rounded-3xl border border-slate-200 shadow-lg overflow-hidden">
-  <div className="bg-navy-900 text-white p-8 sm:p-10 flex flex-col justify-between gap-12"><div><button disabled={busy} onClick={returnToPortals} className="flex gap-2 items-center text-slate-300 text-sm hover:text-white"><ArrowLeft size={16}/> All portals</button><div className="mt-10 bg-white/10 rounded-xl p-3 w-fit"><selected.icon size={28}/></div><h2 className="text-3xl font-bold mt-5">{selected.name} portal</h2><p className="text-teal-300 mt-2 text-sm">{selected.roles}</p><p className="mt-5 text-slate-300 leading-relaxed text-sm">{selected.desc}</p></div><div className="border-t border-white/15 pt-5 flex gap-2 text-xs text-slate-300"><ShieldCheck size={17} className="text-teal-300 shrink-0"/> Access is based on the account's verified role and site delegation.</div></div>
-  <div className="p-7 sm:p-10"><h2 className="text-2xl font-bold">Sign in</h2><p className="text-sm text-slate-500 mt-2">Use the credentials provided by your sponsor administrator.</p>
+ return <main className="vz-login">
+  <header className="vz-brand">
+   <div className="vz-mark">
+    <Activity size={46} aria-hidden="true"/>
+    <div><h1>VILOKZENT</h1>Clinical research management</div>
+   </div>
+   <div className="vz-art" aria-hidden="true">
+    <svg viewBox="0 0 736 810" fill="none">
+     <path d="M238 341H364L374 360L385 341H408L422 303L434 380L447 339L454 346L462 341H544" pathLength="100"/>
+    </svg>
+   </div>
+  </header>
+  <div className="vz-panel">
+   {!selected ? <section key="portals">
+    <p className="vz-products">CTMS　/　EDC　/　eTMF</p>
+    <h2>Clinical study workspace</h2>
+    <p className="vz-lead">Choose your portal to sign in.</p>
+    <div className="vz-switch" role="group" aria-label="Workspace mode">
+     {([['pmp','PMP-001 study'],['platform','Multi-study platform']] as const).map(([key,label])=>
+      <button key={key} aria-pressed={mode===key} onClick={()=>{setMode(key);if(config)setError('');}}>{label}</button>)}
+    </div>
+    <div className="vz-list">
+     {portals.filter(p=>p.id!=='owner'||mode==='platform').map(p=>
+      <button key={p.id} title={p.desc} onClick={()=>openPortal(p.id)}>
+       <p.icon aria-hidden="true"/>
+       <span><strong>{p.name}</strong>{p.roles}</span>
+       <ArrowRight aria-hidden="true"/>
+      </button>)}
+    </div>
+    {error&&<p role="alert" className="text-rose-700 text-sm mt-3">{error}</p>}
+   </section> : <section key={selected.id}>
+    <button disabled={busy} onClick={returnToPortals} className="flex gap-2 items-center text-blue-700 text-sm hover:underline"><ArrowLeft size={16}/> All portals</button>
+    <h2 className="mt-4">{selected.name} portal</h2>
+    <p className="text-sm text-slate-600 mt-2">{selected.roles} · {selected.desc}</p>
+    <p className="text-sm text-slate-600 mt-2">Sign in with the credentials provided by your sponsor administrator.</p>
   {portal==='sponsor'&&<label className="block text-sm font-medium mt-4">Sponsor workspace
    <select className="block w-full border rounded-xl p-3 mt-1" disabled={busy} value={mode} onChange={e=>{
     const next=e.target.value as 'platform'|'pmp';
     invalidateSavedPassword();clearPassword();setMode(next);setShow(false);setNotice('');if(config)setError('');
     const saved=rememberedEmail(next,'sponsor');setEmail(saved);setRemember(!!saved);
    }}><option value="platform">Multi-study platform · CRF Studio</option><option value="pmp">Existing PMP-001 study</option></select></label>}
-  {!config&&error&&<button className="text-teal-800 underline mt-3" onClick={()=>{setError('');retry(x=>x+1)}}>Retry connection</button>}
-  <form key={mode} id="clinxel-sign-in" onSubmit={signIn} autoComplete="on" className="space-y-4 mt-8">
-   <label className="block text-sm font-medium">Email<input ref={usernameInput} id="clinxel-username" name="username" type="email" autoComplete="username" readOnly={busy} required defaultValue={email} onChange={e=>{invalidateSavedPassword();if(filledAccount.current&&filledAccount.current!==e.target.value.trim().toLowerCase())clearPassword();setEmail(e.target.value);}} className="mt-2 block w-full rounded-xl border border-slate-300 p-3 text-sm focus:ring-2 focus:ring-teal-600/30 focus:outline-none"/></label>
-   <label className="block text-sm font-medium">Password<div className="relative mt-2"><input ref={passwordInput} id="clinxel-current-password" name="password" type={show?'text':'password'} autoComplete="current-password" readOnly={busy} required onInput={()=>{invalidateSavedPassword();filledAccount.current='';}} className="block w-full rounded-xl border border-slate-300 p-3 pr-11 text-sm focus:ring-2 focus:ring-teal-600/30 focus:outline-none"/><button type="button" disabled={busy} aria-label={show?'Hide password':'Show password'} className="absolute right-3 top-3 text-slate-500" onClick={()=>setShow(!show)}>{show?<EyeOff size={18}/>:<Eye size={18}/>}</button></div></label>
+  {!config&&error&&<button className="text-blue-800 underline mt-3" onClick={()=>{setError('');retry(x=>x+1)}}>Retry connection</button>}
+  <form key={mode} id="clinxel-sign-in" onSubmit={signIn} autoComplete="on" className="space-y-4 mt-5">
+   <label className="block text-sm font-medium">Email<input ref={usernameInput} id="clinxel-username" name="username" type="email" autoComplete="username" readOnly={busy} required defaultValue={email} onChange={e=>{invalidateSavedPassword();if(filledAccount.current&&filledAccount.current!==e.target.value.trim().toLowerCase())clearPassword();setEmail(e.target.value);}} className="mt-2 block w-full rounded-xl border border-slate-300 p-3 text-sm focus:ring-2 focus:ring-blue-600/30 focus:outline-none"/></label>
+   <label className="block text-sm font-medium">Password<div className="relative mt-2"><input ref={passwordInput} id="clinxel-current-password" name="password" type={show?'text':'password'} autoComplete="current-password" readOnly={busy} required onInput={()=>{invalidateSavedPassword();filledAccount.current='';}} className="block w-full rounded-xl border border-slate-300 p-3 pr-11 text-sm focus:ring-2 focus:ring-blue-600/30 focus:outline-none"/><button type="button" disabled={busy} aria-label={show?'Hide password':'Show password'} className="absolute right-3 top-3 text-slate-500" onClick={()=>setShow(!show)}>{show?<EyeOff size={18}/>:<Eye size={18}/>}</button></div></label>
    <div className="rounded-xl bg-slate-50 border border-slate-200 p-3">
-    <label className="flex items-center gap-2 text-sm font-medium text-slate-800"><input type="checkbox" disabled={busy} checked={remember} onChange={e=>{invalidateSavedPassword();setRemember(e.target.checked);if(!e.target.checked&&portal)setRememberedEmail(mode,portal,null);}} className="h-4 w-4 accent-teal-700"/> Save email &amp; password on this device</label>
+    <label className="flex items-center gap-2 text-sm font-medium text-slate-800"><input type="checkbox" disabled={busy} checked={remember} onChange={e=>{invalidateSavedPassword();setRemember(e.target.checked);if(!e.target.checked&&portal)setRememberedEmail(mode,portal,null);}} className="h-4 w-4 accent-blue-700"/> Save email &amp; password on this device</label>
     <p className="ml-6 mt-1 text-xs text-slate-500">Only on a private device. Choose Save in your browser's password manager when prompted. Sign in using your assigned credentials. To remove a saved password, use your browser settings.</p>
-    <button type="button" disabled={busy} onClick={()=>void fillSavedPassword('required')} className="ml-6 mt-2 text-xs font-semibold text-teal-700 hover:underline disabled:opacity-50">Use saved password</button>
+    <button type="button" disabled={busy} onClick={()=>void fillSavedPassword('required')} className="ml-6 mt-2 text-xs font-semibold text-blue-700 hover:underline disabled:opacity-50">Use saved password</button>
    </div>
    {!config&&!error&&<p role="status" className="text-xs text-slate-500">Connecting to secure backend…</p>}
-   {error&&<p role="alert" className="text-sm text-rose-700 rounded-lg bg-rose-50 p-3">{error}</p>}{notice&&<p role="status" className="text-sm text-teal-800 bg-teal-50 rounded-lg p-3">{notice}</p>}
-   <button type="submit" disabled={!config||busy} className="flex gap-2 justify-center items-center w-full p-3.5 rounded-xl bg-teal-700 hover:bg-teal-800 text-white font-semibold disabled:opacity-50"><LockKeyhole size={17}/>{busy?'Signing in…':'Sign in'}</button>
-  </form><p className="text-xs text-slate-500 mt-6">Forgot your password? Contact your sponsor administrator for a secure reset.</p></div>
- </section></div>}
- <footer className="max-w-7xl w-full mx-auto px-5 sm:px-10 py-5 flex items-center gap-2 text-xs text-amber-800"><AlertTriangle size={15}/> Staging preview — synthetic test data only. Not approved for clinical use.</footer>
+   {error&&<p role="alert" className="text-sm text-rose-700 rounded-lg bg-rose-50 p-3">{error}</p>}{notice&&<p role="status" className="text-sm text-blue-800 bg-blue-50 rounded-lg p-3">{notice}</p>}
+   <button type="submit" disabled={!config||busy} className="flex gap-2 justify-center items-center w-full p-3.5 rounded-xl bg-blue-700 hover:bg-blue-800 text-white font-semibold disabled:opacity-50"><LockKeyhole size={17}/>{busy?'Signing in…':'Sign in'}</button>
+  </form><p className="text-xs text-slate-500 mt-6">Forgot your password? Contact your sponsor administrator for a secure reset.</p>
+   </section>}
+   <footer><AlertTriangle size={16}/> Staging preview — synthetic test data only. Not approved for clinical use.</footer>
+  </div>
  </main>
 }

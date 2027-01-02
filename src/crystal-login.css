@@ -1,0 +1,97 @@
+.vz-login {
+  --blue: #064dcd;
+  display: grid;
+  grid-template-columns: 44% 56%;
+  min-width: 960px;
+  min-height: 100vh;
+  background: white;
+  color: #061537;
+}
+.vz-brand {
+  position: relative;
+  overflow: hidden;
+  background: linear-gradient(115deg,#edf5ff,white 45%,#dce8fa);
+  border-right: 1px solid #cdd9e9;
+}
+.vz-mark {
+  position: absolute;
+  z-index: 1;
+  top: 4vh;
+  left: 6%;
+  display: flex;
+  align-items: center;
+  gap: 1em;
+  font-size: clamp(14px,1.17vw,22px);
+  line-height: 1.25;
+}
+.vz-mark h1 {font-size: 1.85em; font-weight: 800; letter-spacing: -.05em}
+.vz-mark svg {width: 3.8em; height: 3.8em; padding: .8em; border-radius: .9em; background: #041537; color: white}
+.vz-art {
+  position: absolute;
+  top: 14%;
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(100%, 80vh);
+  aspect-ratio: 736/810;
+  background: url('./crystal-v.webp') center/cover;
+  mask-image: linear-gradient(transparent,black 9%,black 89%,transparent);
+}
+.vz-art::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(115deg,transparent 42%,#fff6 50%,transparent 58%) 100% 0 / 320% 100%;
+  animation: vz-light 8s ease-in-out infinite;
+}
+.vz-art path {
+  stroke: #efffff;
+  stroke-width: 4;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+  stroke-dasharray: 16 110;
+  filter: drop-shadow(0 0 5px #00ecff) drop-shadow(0 0 9px #11aaff);
+  animation: vz-beat 3s linear infinite;
+}
+.vz-panel {width: min(78%,760px); margin: auto; padding: 4vh 0}
+.vz-panel section {animation: vz-enter .32s ease-out}
+.vz-products {font-size: clamp(15px,1.3vw,22px); font-weight: 700; color: var(--blue); margin-bottom: .55em}
+.vz-panel h2 {font-size: clamp(29px,3.3vw,57px); font-weight: 750; line-height: 1.12; letter-spacing: -.05em}
+.vz-lead {margin-top: .4em; color: #42506c; font-size: clamp(17px,1.65vw,28px)}
+.vz-switch, .vz-list button {display: flex; align-items: center; border: 1px solid #afbad0}
+.vz-switch {margin: 4vh 0; border-radius: 40px}
+.vz-switch button {
+  flex: 1;
+  border-radius: inherit;
+  font-size: clamp(14px,1.27vw,22px);
+  font-weight: 600;
+  min-height: 42px;
+  padding: .53em 0;
+  transition: background .2s,color .2s;
+}
+.vz-switch button:hover {background: #eef6ff}
+.vz-switch button[aria-pressed=true] {background: var(--blue); color: white; box-shadow: 0 0 0 1px var(--blue)}
+.vz-list {display: grid; gap: 1.8vh}
+.vz-list button {
+  padding: clamp(9px,1.35vh,18px) 4%;
+  border-radius: 14px;
+  color: var(--blue);
+  text-align: left;
+  font-size: clamp(14px,1.25vw,22px);
+  transition: transform .2s, border-color .2s, background .2s, box-shadow .2s;
+}
+.vz-list button:hover {transform: translateY(-2px); border-color: var(--blue); background: #f7fbff; box-shadow: 0 8px 20px #063c9014}
+.vz-list span {line-height: 1.3; color: #42506c; border-left: 1px solid #afbad0; padding-left: 5%; margin-left: 5%}
+.vz-list strong {display: block; font-size: 1.38em; letter-spacing: -.035em; color: #061537}
+.vz-list svg:first-child {width: 2.35em; height: 2.35em; stroke-width: 1.75}
+.vz-list svg:last-child {margin-left: auto; width: 1.65em; height: 1.65em; transition: transform .22s}
+.vz-list button:hover svg:last-child {transform: translateX(5px)}
+.vz-panel button:focus-visible {outline: 3px solid #568aff; outline-offset: 3px}
+.vz-panel footer {display: flex; align-items: center; gap: .6em; margin-top: 4vh; color: #984409; font-size: clamp(12px,1vw,17px)}
+.vz-panel footer svg {flex-shrink: 0}
+@keyframes vz-enter {from {opacity: 0; transform: translateY(10px)}}
+@keyframes vz-light {0%,55% {background-position: 100% 0} 95%,100% {background-position: 0 0}}
+@keyframes vz-beat {from {stroke-dashoffset: 16} 65%,100% {stroke-dashoffset: -106}}
+@media (prefers-reduced-motion: reduce) {
+  .vz-login *, .vz-art::after {animation: none; transition: none}
+  .vz-art path {display: none}
+}
