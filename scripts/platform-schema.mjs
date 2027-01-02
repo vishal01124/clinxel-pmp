@@ -33,6 +33,13 @@ export function buildPlatformSql({test=false}={}){
  ALTER TABLE ${s}.operations ADD COLUMN IF NOT EXISTS currency text CHECK(currency ~ '^[A-Z]{3}$');
  ALTER TABLE ${s}.operations ADD COLUMN IF NOT EXISTS payment_reference text;
  ALTER TABLE ${s}.operations ADD COLUMN IF NOT EXISTS paid_at timestamptz;
+ ALTER TABLE ${s}.operations ADD COLUMN IF NOT EXISTS paid_amount numeric(14,2) NOT NULL DEFAULT 0 CHECK(paid_amount>=0);
+ UPDATE ${s}.operations SET paid_amount=amount WHERE kind='invoice' AND paid_at IS NOT NULL AND paid_amount=0 AND amount>0;
+ CREATE UNIQUE INDEX IF NOT EXISTS platform_operation_study_id ON ${s}.operations(study_id,id);
+ CREATE TABLE IF NOT EXISTS ${s}.invoice_payments(id text PRIMARY KEY,study_id text NOT NULL,invoice_id text NOT NULL,amount numeric(14,2) NOT NULL CHECK(amount>0),currency text NOT NULL CHECK(currency ~ '^[A-Z]{3}$'),reference text NOT NULL,created_by text NOT NULL,reason text NOT NULL,paid_at timestamptz NOT NULL DEFAULT now(),FOREIGN KEY(study_id,invoice_id) REFERENCES ${s}.operations(study_id,id));
+ CREATE UNIQUE INDEX IF NOT EXISTS platform_payment_ref ON ${s}.invoice_payments(study_id,upper(reference));
+ CREATE INDEX IF NOT EXISTS platform_payment_invoice ON ${s}.invoice_payments(study_id,invoice_id);
+
  CREATE TABLE IF NOT EXISTS ${s}.query_deadlines(query_id text PRIMARY KEY REFERENCES ${s}.queries(id),study_id text NOT NULL,site_id text NOT NULL,due_date date NOT NULL,status text NOT NULL CHECK(status IN ('Open','Answered','Closed')),FOREIGN KEY(study_id,site_id) REFERENCES ${s}.sites(study_id,id));
  CREATE TABLE IF NOT EXISTS ${s}.analysis_mappings(
   id text PRIMARY KEY,study_id text NOT NULL REFERENCES ${s}.studies(id),form_id text NOT NULL,
@@ -117,13 +124,14 @@ export function buildPlatformSql({test=false}={}){
   queries:{select:rawClinical,insert:`(created_by=${actor} AND ${monitor})`,update:`(${edit} OR ${monitor})`},
   query_deadlines:{select:subjectRead,insert:monitor,update:`(${edit} OR ${monitor})`},
   operations:{select:opsRead,insert:`(created_by=${actor} AND (${sa('study_id')} OR (site_id IS NOT NULL AND ${role('study_id','site_id',staff)} AND (kind NOT IN ('budget','invoice') OR ${role('study_id','site_id',['Finance','PM'])}))))`,update:`(${sa('study_id')} OR (site_id IS NOT NULL AND ${role('study_id','site_id',staff)} AND (kind NOT IN ('budget','invoice') OR ${role('study_id','site_id',['Finance','PM'])})))`},
+  invoice_payments:{select:`EXISTS(SELECT 1 FROM ${s}.operations o WHERE o.id=invoice_id AND o.study_id=invoice_payments.study_id)`,insert:`(created_by=${actor} AND ${sa('study_id')} AND EXISTS(SELECT 1 FROM ${s}.operations o WHERE o.id=invoice_id AND o.study_id=invoice_payments.study_id AND o.kind='invoice' AND o.status='Approved' AND o.currency=invoice_payments.currency AND o.paid_at IS NULL))`},
   analysis_mappings:{select:`${s}.sponsor_view(study_id)`,insert:`(created_by=${actor} AND ${sa('study_id')})`,update:sa('study_id')},
   audit:{select:`(${s}.sponsor_view(study_id) OR (site_id IS NOT NULL AND ${site('study_id','site_id')}) OR actor_id=${actor})`,insert:`(actor_id=${actor} AND (${sa('study_id')} OR (site_id IS NOT NULL AND ${site('study_id','site_id')}) OR ${s}.has_study(study_id)))`}
  };
  for(const [table,rules] of Object.entries(policies)){
   sql+=`ALTER TABLE ${s}.${table} ENABLE ROW LEVEL SECURITY; REVOKE ALL ON ${s}.${table} FROM PUBLIC${test?'':', anon, authenticated'}; REVOKE ALL ON ${s}.${table} FROM ${r};\n`;
   for(const [verb,predicate] of Object.entries(rules)){
-   const columns=verb==='update'?({commercial_settings:'(plan,state,expires_on,finance_enabled,etmf_enabled,analysis_enabled,revision,updated_by,updated_at)',company_branding:'(display_name,accent,logo,revision,updated_by,updated_at)',support_tickets:'(status,resolution,revision,updated_at)',company_users:'(active)',study_users:'(active,valid_to)',studies:'(status,title)',sites:'(status,ec_reference,cro_id)',forms:'(status,reviewed_by)',subjects:'(status,consent_ref,submitted_count,verified_count,open_queries,enrolled_at,sdv_count)',entries:'(data,revision,status,sdv,verified,updated_at)',queries:'(response,status,updated_at)',query_deadlines:'(status)',operations:'(status,revision,updated_at,payment_reference,paid_at)',analysis_mappings:'(status,approval_ref,approved_by,approved_at)'}[table]||''):'';
+   const columns=verb==='update'?({commercial_settings:'(plan,state,expires_on,finance_enabled,etmf_enabled,analysis_enabled,revision,updated_by,updated_at)',company_branding:'(display_name,accent,logo,revision,updated_by,updated_at)',support_tickets:'(status,resolution,revision,updated_at)',company_users:'(active)',study_users:'(active,valid_to)',studies:'(status,title)',sites:'(status,ec_reference,cro_id)',forms:'(status,reviewed_by)',subjects:'(status,consent_ref,submitted_count,verified_count,open_queries,enrolled_at,sdv_count)',entries:'(data,revision,status,sdv,verified,updated_at)',queries:'(response,status,updated_at)',query_deadlines:'(status)',operations:'(status,revision,updated_at,payment_reference,paid_at,paid_amount)',analysis_mappings:'(status,approval_ref,approved_by,approved_at)'}[table]||''):'';
    sql+=`GRANT ${verb.toUpperCase()}${columns} ON ${s}.${table} TO ${r}; DROP POLICY IF EXISTS platform_${verb} ON ${s}.${table}; CREATE POLICY platform_${verb} ON ${s}.${table} FOR ${verb.toUpperCase()} TO ${r} ${verb==='insert'?`WITH CHECK (${predicate})`:`USING (${predicate})${verb==='update'?` WITH CHECK (${predicate})`:''}`};\n`;
   }
  }

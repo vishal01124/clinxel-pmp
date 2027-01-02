@@ -252,21 +252,21 @@ platformRouter.get('/studies/:id',endpoint(async(a,req)=>{
  const overdue=await db().prepare(`SELECT site_id,count(*) FILTER(WHERE status<>'Closed' AND due_date<CURRENT_DATE)::int AS overdue,count(*) FILTER(WHERE status<>'Closed')::int AS scheduled FROM ${S}query_deadlines WHERE study_id=? GROUP BY site_id`).all(sid);
  const trend=await db().prepare(`SELECT to_char(date_trunc('month',enrolled_at AT TIME ZONE 'UTC'),'YYYY-MM') AS month,count(*)::int AS enrolled FROM ${S}subjects WHERE study_id=? AND enrolled_at IS NOT NULL AND status IN ('Enrolled','Completed','Withdrawn') GROUP BY 1 ORDER BY 1`).all(sid);
  const breakdown=await db().prepare(`SELECT kind,status,count(*)::int AS count FROM ${S}operations WHERE study_id=? GROUP BY kind,status ORDER BY kind,status`).all(sid);
- const finance=await db().prepare(`SELECT site_id,currency,COALESCE(sum(amount) FILTER(WHERE kind='budget' AND status='Approved'),0)::float8 AS budget,COALESCE(sum(amount) FILTER(WHERE kind='invoice' AND status='Approved'),0)::float8 AS invoiced,COALESCE(sum(amount) FILTER(WHERE kind='invoice' AND status='Approved' AND paid_at IS NOT NULL),0)::float8 AS paid,
+ const finance=await db().prepare(`SELECT site_id,currency,COALESCE(sum(amount) FILTER(WHERE kind='budget' AND status='Approved'),0)::float8 AS budget,COALESCE(sum(amount) FILTER(WHERE kind='invoice' AND status='Approved'),0)::float8 AS invoiced,COALESCE(sum(paid_amount) FILTER(WHERE kind='invoice' AND status='Approved'),0)::float8 AS paid,
   count(*) FILTER(WHERE kind='budget' AND status='Approved')::int AS budget_count,
   count(*) FILTER(WHERE kind='invoice' AND status='Submitted')::int AS pending_count,
   COALESCE(sum(amount) FILTER(WHERE kind='invoice' AND status='Submitted'),0)::float8 AS pending_amount,
   count(*) FILTER(WHERE kind='budget' AND status='Submitted')::int AS pending_budget_count,
   count(*) FILTER(WHERE kind='invoice' AND status='Approved' AND paid_at IS NULL)::int AS unpaid_count,
   count(*) FILTER(WHERE kind='invoice' AND status='Approved' AND paid_at IS NULL AND due_date<(now() AT TIME ZONE 'UTC')::date)::int AS overdue_count,
-  COALESCE(sum(amount) FILTER(WHERE kind='invoice' AND status='Approved' AND paid_at IS NULL AND due_date<(now() AT TIME ZONE 'UTC')::date),0)::float8 AS overdue_amount,
+  COALESCE(sum(amount-paid_amount) FILTER(WHERE kind='invoice' AND status='Approved' AND paid_at IS NULL AND due_date<(now() AT TIME ZONE 'UTC')::date),0)::float8 AS overdue_amount,
   count(*) FILTER(WHERE kind='invoice' AND status='Approved' AND paid_at IS NULL AND due_date IS NULL)::int AS undated_count FROM ${S}operations WHERE study_id=? AND kind IN ('budget','invoice') GROUP BY site_id,currency`).all(sid);
  const members=isAdmin?await all('study_users','study_id=?',[sid],'full_name'):grants;
  const availableCros=sponsor?await all('companies',"kind='CRO' AND owner_sponsor_id=?",[st.sponsor_id],'name'):[];
  const croLinks=sponsor?await all('study_cros','study_id=?',[sid]):[];
  const studyCros=availableCros.filter(c=>croLinks.some(link=>link.cro_id===c.id));
  if(req.query.view==='overview')return {study:st,branding:brand,subscription,isAdmin,sponsor,grants,sites,forms,members,availableCros,studyCros,stats,siteStats,operationsStats,overdue,trend,breakdown,finance};
- const operations=await db().prepare('SELECT id,study_id,site_id,title,kind,reference,details,due_date,status,revision,amount,currency,paid_at,payment_reference,file_name,file_hash,created_by,updated_at FROM '+S+'operations WHERE study_id=? ORDER BY updated_at DESC LIMIT 500').all(sid);
+ const operations=await db().prepare('SELECT id,study_id,site_id,title,kind,reference,details,due_date,status,revision,amount,currency,paid_at,paid_amount,payment_reference,file_name,file_hash,created_by,updated_at FROM '+S+'operations WHERE study_id=? ORDER BY updated_at DESC LIMIT 500').all(sid);
  const subjects=sponsor?[]:await db().prepare('SELECT id,study_id,site_id,code,status,submitted_count,verified_count,open_queries,created_at FROM '+S+'subjects WHERE study_id=? ORDER BY created_at DESC LIMIT 500').all(sid);
  const entries=sponsor?[]:await db().prepare('SELECT id,study_id,site_id,subject_id,form_id,revision,status,verified,updated_at FROM '+S+'entries WHERE study_id=? ORDER BY updated_at DESC LIMIT 1000').all(sid);
  const queries=sponsor?[]:await all('queries','study_id=?',[sid],'updated_at DESC');
@@ -275,7 +275,7 @@ platformRouter.get('/studies/:id',endpoint(async(a,req)=>{
 
 const subjectCols='id,study_id,site_id,code,status,submitted_count,verified_count,open_queries,created_at,enrolled_at';
 const entryCols='id,study_id,site_id,subject_id,form_id,revision,status,verified,updated_at';
-const opsCols='id,study_id,site_id,title,kind,reference,details,due_date,status,revision,amount,currency,paid_at,payment_reference,file_name,file_hash,created_by,updated_at';
+const opsCols='id,study_id,site_id,title,kind,reference,details,due_date,status,revision,amount,currency,paid_at,paid_amount,payment_reference,file_name,file_hash,created_by,updated_at';
 function auditProjection(sponsor:boolean){
  const reason=sponsor?"CASE WHEN action IN ('SCREEN_SUBJECT','SAVE_DRAFT','SUBMIT_CRF','FIELD_SDV','RAISE_QUERY') OR action LIKE 'SUBJECT_%' OR action LIKE 'QUERY_%' OR action LIKE 'TEST_PI_%' THEN '[Clinical details restricted]' ELSE reason END AS reason":'reason';
  return 'id,study_id,site_id,actor_id,action,entity_id,'+reason+',created_at';
@@ -508,12 +508,26 @@ platformRouter.post('/studies/:id/operations',endpoint(async(a,req)=>{
 }));
 platformRouter.post('/studies/:id/operations/:record',endpoint(async(a,req)=>{
  const sid=String(req.params.id),b=req.body||{};const st=await study(sid,true);need(st.status!=='Closed','Study closed.',423);const r=await one('operations','study_id=? AND id=? FOR UPDATE',sid,String(req.params.record));need(r,'Record not found.',404);need(Number(b.revision)===Number(r.revision)&&txt(b.reason,500),'Current revision and reason required.',409);if(b.action==='Record payment'){
-  need(await admin(sid),'Sponsor Admin required.');const ref=txt(b.payment_reference,200);need(r.kind==='invoice'&&r.status==='Approved'&&r.currency&&r.paid_at==null&&ref,'Approved unpaid invoice with currency and payment reference required.',409);
-  await db().prepare('UPDATE '+S+'operations SET paid_at=now(),payment_reference=?,revision=revision+1,updated_at=now() WHERE id=?').run(ref,r.id);await log(a,sid,r.site_id?String(r.site_id):null,'INVOICE_PAYMENT_RECORDED',String(r.id),b.reason);return {status:'Approved',paid:true};
+  need(await admin(sid),'Sponsor Admin required.');await commercialGate(String(st.sponsor_id),'finance_enabled');const ref=txt(b.payment_reference,200);
+  need(r.kind==='invoice'&&r.status==='Approved'&&r.currency&&r.paid_at==null&&ref,'Approved unpaid invoice with currency and payment reference required.',409);
+  const remaining=Math.round((Number(r.amount)-Number(r.paid_amount||0))*100);
+  const raw=b.payment_amount==null||b.payment_amount===''?String(remaining/100):String(b.payment_amount);
+  need(/^\d{1,11}(?:\.\d{1,2})?$/.test(raw),'Payment must be a positive amount with at most two decimal places.',400);
+  const cents=Math.round(Number(raw)*100);need(Number.isSafeInteger(cents)&&cents>0&&cents<=remaining,'Payment exceeds remaining invoice balance or is zero.',409);
+  need(!await one('invoice_payments','study_id=? AND upper(reference)=upper(?)',sid,ref)&&!await one('operations','study_id=? AND upper(payment_reference)=upper(?)',sid,ref),'Payment reference already recorded.',409);
+  const settled=cents===remaining;
+  await db().prepare('INSERT INTO '+S+'invoice_payments(id,study_id,invoice_id,amount,currency,reference,created_by,reason) VALUES (?,?,?,?,?,?,?,?)').run(id(),sid,r.id,cents/100,r.currency,ref,a.id,b.reason);
+  await db().prepare('UPDATE '+S+'operations SET paid_amount=paid_amount+?,paid_at=CASE WHEN ? THEN now() ELSE NULL END,payment_reference=?,revision=revision+1,updated_at=now() WHERE id=?').run(cents/100,settled,ref,r.id);
+  await log(a,sid,r.site_id?String(r.site_id):null,'INVOICE_PAYMENT_RECORDED',String(r.id),b.reason+' | '+r.currency+' '+(cents/100).toFixed(2));return {status:'Approved',paid:settled,paid_amount:(Math.round(Number(r.paid_amount||0)*100)+cents)/100,outstanding:(remaining-cents)/100};
  }
  let next:string;
  if(b.action==='Submit'&&['Draft','Returned'].includes(String(r.status))&&r.created_by===a.id)next='Submitted';else if(['Approve','Return'].includes(b.action)&&r.status==='Submitted'&&r.created_by!==a.id&&(await admin(sid)||(!['budget','invoice','validation','amendment'].includes(String(r.kind))&&r.site_id&&await siteRole(a,sid,String(r.site_id),['QA','PM','PI']))))next=b.action==='Approve'?'Approved':'Returned';else throw new Problem(403,'Independent authorized review required.');
  await db().prepare('UPDATE '+S+'operations SET status=?,revision=revision+1,updated_at=now() WHERE id=?').run(next,r.id);await log(a,sid,r.site_id?String(r.site_id):null,'OPERATIONS_'+next.toUpperCase(),String(r.id),b.reason);return {status:next};
+}));
+platformRouter.get('/studies/:id/payments',endpoint(async(a,req)=>{
+ const sid=String(req.params.id);await study(sid);need(await can('sponsor_view',sid)||await siteRole(a,sid,null,['Finance','PM']),'Finance access required.');
+ const source=`(SELECT p.id,p.study_id,p.invoice_id,p.amount,p.currency,p.reference,p.paid_at,o.site_id FROM ${S}invoice_payments p JOIN ${S}operations o ON o.id=p.invoice_id AND o.study_id=p.study_id UNION ALL SELECT o.id,o.study_id,o.id,o.paid_amount,o.currency,o.payment_reference,o.paid_at,o.site_id FROM ${S}operations o WHERE o.kind='invoice' AND o.paid_at IS NOT NULL AND o.payment_reference IS NOT NULL AND NOT EXISTS(SELECT 1 FROM ${S}invoice_payments p WHERE p.study_id=o.study_id AND p.invoice_id=o.id)) payments`;
+ return listing(req,'id,invoice_id,amount,currency,reference,paid_at,site_id',source,'study_id=?',[sid],'paid_at DESC,id');
 }));
 platformRouter.get('/studies/:id/operations/:record/file',endpoint(async(a,req)=>{
  const sid=String(req.params.id),r=await one('operations','study_id=? AND id=? AND kind=?',sid,String(req.params.record),'etmf');need(r&&r.file_base64,'Document not found.',404);need(await admin(sid)||r.site_id&&await siteRole(a,sid,String(r.site_id),['PI','CRC','QA','CRA','PM']),'Document access denied.');

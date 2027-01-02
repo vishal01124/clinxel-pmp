@@ -511,6 +511,16 @@ test('isolated PostgreSQL schema, API reads, linked write workflows and rollback
       assert.equal(overdueFinance.overdue_count,1);assert.equal(overdueFinance.overdue_amount,75);assert.equal(overdueFinance.unpaid_count,1);
 
       await platform(p1+'/operations/'+invoice.id,'sponsor',{action:'Record payment',revision:4,reason:'Test',payment_reference:'DUPLICATE'},409);
+      await platform(p1+'/operations/'+pendingInvoice.id,'sponsor',{action:'Record payment',revision:3,reason:'Partial payment test',payment_reference:'PART-01',payment_amount:'25.50'});
+      const part=(await platform(p1+'?view=overview','sponsor')).finance.find((x:any)=>x.currency==='INR');
+      assert.equal(part.paid,75.5);assert.equal(part.overdue_amount,49.5);
+      const ledger=await platform(p1+'/payments','sponsor');assert.equal(ledger.rows.length,2);
+      await platform(p1+'/payments','crc',undefined,403);
+      await platform(p1+'/operations/'+pendingInvoice.id,'sponsor',{action:'Record payment',revision:4,reason:'Overpay',payment_reference:'PART-02',payment_amount:50},409);
+      await platform(p1+'/operations/'+pendingInvoice.id,'sponsor',{action:'Record payment',revision:4,reason:'Duplicate',payment_reference:'part-01',payment_amount:20},409);
+      await platform(p1+'/operations/'+pendingInvoice.id,'sponsor',{action:'Record payment',revision:4,reason:'Final',payment_reference:'PART-02',payment_amount:'49.50'});
+      assert.equal((await platform(p1+'?view=overview','sponsor')).finance.find((x:any)=>x.currency==='INR').paid,125);
+
 
       const validation=await platform(p1+'/operations','qa',{kind:'validation',site_id:siteA.id,title:'Synthetic test',reference:'TEST',details:'Test only'});
       await platform(p1+'/operations/'+validation.id,'qa',{action:'Submit',revision:1,reason:'Test'});
