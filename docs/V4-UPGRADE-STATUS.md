@@ -13,6 +13,10 @@ This increment is not a declaration that every V3.8–V4.4 roadmap item is compl
 | Multi-study > Presentation data | Stepwise tour through 16 synthetic modules and illustrative roles | Browser-only demo state, no automatic writes |
 | XLSX writer | Excel header filters, existing frozen headers, typed numbers and native charts preserved | Text written as inline strings, not executable formulas |
 
+## Fixed deployment regression
+
+PMP role reassignment previously used the India-local day while the authorization gate and PostgreSQL RLS used the UTC day. After 18:30 UTC, a newly reassigned CRA could receive a 403 until midnight UTC. New assignment start/end calculations consistently use UTC; clinical visit/EC dates retain their original convention.
+
 ## Existing capabilities preserved
 
 - Existing PMP and Multi-study workspaces, existing study configurations, authenticated role access and both light/dark themes.

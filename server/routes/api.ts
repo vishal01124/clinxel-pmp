@@ -111,7 +111,10 @@ apiRouter.post('/access/cros/:id/sites',requirePermission('manage_access'),route
  res.json({ok:true});
 }));
 apiRouter.post('/access/users/:id/assignment',requirePermission('manage_access'),route(async(req,res)=>{
- const db=getDb(),a=req.authUser!,id=String(req.params.id),b=req.body||{},today=currentDate(),yesterday=new Date(Date.now()-86400000).toISOString().slice(0,10);
+ // Workspace delegation uses the same UTC calendar day as auth and database RLS.
+ // Clinical visit/EC dates continue using the existing India-local date convention.
+ const now=new Date();
+ const db=getDb(),a=req.authUser!,id=String(req.params.id),b=req.body||{},today=now.toISOString().slice(0,10),yesterday=new Date(now.getTime()-86400000).toISOString().slice(0,10);
  const row=await db.prepare('SELECT * FROM users WHERE id=? FOR UPDATE').get(id);
  if(!row||!AUTH_UUID.test(id)||row.role==='System Administrator'||row.role==='Sponsor')return res.status(404).json({error:'Managed site/CRO member not found.'});
  const role=String(row.role),croId=String(b.cro_id||'').trim(),reason=String(b.reason||'').trim(),expiry=String(b.valid_to||'');
