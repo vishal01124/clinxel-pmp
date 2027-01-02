@@ -43,7 +43,7 @@ export function WorkspaceDashboard({user,onNavigate}:{user:UserAccount;onNavigat
  {error&&<div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-rose-800 text-sm">{error} <button className="underline" onClick={()=>setRefresh(v=>v+1)}>Retry</button></div>}
   {!finance&&<>
    <div className="vz-strip">
-    {metrics.map(({label,key,Icon,color})=><button disabled={!data} key={key} onClick={()=>setDetail(key)}>
+    {metrics.map(({label,key,Icon,color})=><button type="button" aria-label={label+' — view details'} disabled={!data} key={key} onClick={()=>setDetail(key)}>
      <span className={'rounded-full p-2 '+color}><Icon size={20}/></span>
      <span>{label}<strong>{format(data?.kpis?.[key])}</strong></span>
     </button>)}
