@@ -17,6 +17,8 @@ const format = (n: number | null | undefined) =>
   n == null ? '—' : n.toLocaleString('en-US');
 const bar = (p: number | null) => Math.min(100, p ?? 0) + '%';
 type Props = {
+  onSnapshot:(data:Row|null)=>void;
+  selected:string; select:(id:string)=>void;
   portfolio: Row;
   study?: Row | null;
   refresh: () => void;
@@ -25,14 +27,14 @@ type Props = {
   create?: () => void;
 };
 export default function PlatformMetrics({
-  portfolio,
+  portfolio,onSnapshot,selected,select,
   study,
   refresh,
   busy,
   open,
   create,
 }: Props) {
-  const [selected, select] = useState('');
+
   const list: Row[] = portfolio.studies || [];
   const id =
     study?.study.id ||
@@ -59,6 +61,7 @@ export default function PlatformMetrics({
     };
   }, [study, id, portfolio]);
   const data = study || (snapshot?.study?.id === id ? snapshot : null);
+  useEffect(()=>{if(!study)onSnapshot(data)},[data,study,onSnapshot]);
   return (
     <div className="space-y-4">
       {!study && (

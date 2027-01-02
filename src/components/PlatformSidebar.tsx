@@ -1,5 +1,12 @@
 import React, { useState, useEffect, useRef } from 'react';
 import {
+  CalendarClock,
+  MessageSquare,
+  HeartPulse,
+  ClipboardCheck,
+  Activity,
+  FileSpreadsheet,
+  Monitor,
   ArrowLeft,
   Building2,
   ChevronRight,
@@ -13,37 +20,14 @@ import {
 } from 'lucide-react';
 import './platform-sidebar.css';
 
-const sections = [
-  [
-    'Command Center',
-    [
-      'Overview',
-      'Presentation data',
-      'Sponsor Analytics',
-      'Administration',
-      'Sites & access',
-      'CRF Studio',
-    ],
-  ],
-  [
-    'Study operations',
-    ['EDC', 'Monitoring', 'CTMS', 'eTMF', 'Patient portal · ePRO', 'Finance'],
-  ],
-  [
-    'Governance & stats',
-    [
-      'Validation Center',
-      'Audit',
-      'Statistical Analysis',
-      'Data Quality Center',
-    ],
-  ],
-] as const;
 type Props = {
   name: string;
   role: string;
   context: string;
   studyId: string;
+  shortcuts: string[];
+  shortcut: (name: string) => void;
+  contextCode: string;
   tabs: ReadonlyArray<readonly [string, LucideIcon]>;
   active: string;
   navigate: (tab: string) => void;
@@ -61,6 +45,9 @@ export default function PlatformSidebar({
   context,
   studyId,
   tabs,
+  shortcuts,
+  shortcut,
+  contextCode,
   active,
   navigate,
   back,
@@ -151,10 +138,71 @@ export default function PlatformSidebar({
       </button>
     );
   }
-  const groups = new Map<string, string>();
-  sections.forEach(([label, items]) =>
-    items.forEach((item) => groups.set(item, label)),
-  );
+  const shortcutsByGroup: [string, [string, LucideIcon][]][] = [
+    [
+      'Command Center',
+      [
+        ['Study Operations', ClipboardList],
+        ['Site Master & EC', Building2],
+        ['Team & Access', Users],
+        ['CRF Studio', FileText],
+        ['Sponsor Analytics', Activity],
+        ['Finance', FileSpreadsheet],
+      ],
+    ],
+    [
+      'EDC & Follow-up',
+      [
+        ['Patients & Profile', Users],
+        ['Baseline EDC (V0)', ClipboardCheck],
+        ['Auto Follow-ups', CalendarClock],
+        ['Query Management', MessageSquare],
+        ['Devices & IFU', Monitor],
+      ],
+    ],
+    [
+      'Safety & Quality',
+      [
+        ['AE/SAE & Incident', HeartPulse],
+        ['CRA Monitoring & SDV', ClipboardCheck],
+        ['Deviations & CAPA', ShieldCheck],
+        ['eTMF & Documents', FolderOpen],
+        ['Validation Center', ShieldCheck],
+        ['Audit', FileText],
+      ],
+    ],
+    [
+      'Governance & Stats',
+      [
+        ['Biostatistics & Reports', FileSpreadsheet],
+        ['Statistical Analysis', Activity],
+        ['Data Quality Center', ShieldCheck],
+        ['AI & OCR', FileText],
+        ['Patient portal · ePRO', Users],
+        ['Demo Mode', LayoutDashboard],
+        ['Presentation data', LayoutDashboard],
+      ],
+    ],
+  ];
+  const menu = shortcutsByGroup.map(([group, items]) => {
+    const visible = items.filter(([name]) => shortcuts.includes(name));
+    return visible.length ? (
+      <div key={group}>
+        <h3>{group}</h3>
+        {group === 'Command Center' &&
+          studyId &&
+          link(
+            'Command Center',
+            LayoutDashboard,
+            () => navigate('Overview'),
+            active === 'Overview',
+          )}
+        {visible.map(([name, icon]) =>
+          link(name, icon, () => shortcut(name), !!studyId && active === name),
+        )}
+      </div>
+    ) : null;
+  });
   return (
     <aside className="platform-sidebar">
       <div className="ps-brand">
@@ -173,9 +221,10 @@ export default function PlatformSidebar({
         {studyId ? (
           <>
             {link('Study portfolio', ArrowLeft, back)}
-            {[...sections.map(([label]) => label), 'Tools'].map((group) => {
+            {menu}
+            {['Tools'].map((group) => {
               const items = tabs.filter(
-                ([label]) => (groups.get(label) || 'Tools') === group,
+                ([label]) => !shortcuts.includes(label) && label !== 'Overview',
               );
               return items.length ? (
                 <div key={group}>
@@ -201,6 +250,12 @@ export default function PlatformSidebar({
               () => jump('workspace'),
               anchor === 'workspace',
             )}
+            {contextCode && (
+              <>
+                <h3>Selected study · {contextCode}</h3>
+                {menu}
+              </>
+            )}
             {link(
               'Studies',
               ClipboardList,
@@ -208,6 +263,7 @@ export default function PlatformSidebar({
               anchor === 'studies',
             )}
             {studio &&
+              !shortcuts.includes('CRF Studio') &&
               link(
                 'CRF Studio',
                 FileText,
