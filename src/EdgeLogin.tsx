@@ -14,7 +14,8 @@ const portals=[{id:'site' as const,name:'Site',roles:'PI · CRC',desc:'Patient s
  {id:'sponsor' as const,name:'Sponsor',roles:'Sponsor · Super Admin',desc:'Study oversight, site and team management, approvals and reports.',icon:Building2,style:'bg-indigo-50 text-indigo-700'},
  {id:'owner' as const,name:'Platform Owner',roles:'Master Admin',desc:'Sponsor companies, manual subscriptions, branding and technical support.',icon:ShieldCheck,style:'bg-slate-100 text-slate-800'}];
 export default function EdgeLogin() {
- const [mode,setMode]=useState<'pmp'|'platform'>('pmp');
+ const [mode,setMode]=useState<'pmp'|'platform'>(()=>new URLSearchParams(window.location.search).get('workspace')==='platform'?'platform':'pmp');
+ const [attempt,retry]=useState(0);
  const [config,setConfig]=useState<PublicConfig|null>(null),[error,setError]=useState(''),[notice,setNotice]=useState('');
  const [portal,setPortal]=useState<Portal|null>(null),[email,setEmail]=useState(''),[remember,setRemember]=useState(false),[show,setShow]=useState(false);
  const usernameInput=useRef<HTMLInputElement>(null),passwordInput=useRef<HTMLInputElement>(null);
@@ -30,15 +31,19 @@ export default function EdgeLogin() {
  useEffect(()=>{
   let disposed=false;
   const controller=new AbortController();
-  const timer=setTimeout(()=>controller.abort(),20000);
-  fetch(edgeUrl('/config'),{cache:'no-store',signal:controller.signal}).then(async res=>{
+  const timer=setTimeout(()=>controller.abort(),30000);
+  const readConfig=async(regional:boolean)=>fetch(edgeUrl('/config',regional),{cache:'no-store',signal:AbortSignal.any([controller.signal,AbortSignal.timeout(14000)])});
+  (async()=>{
+   try{const r=await readConfig(true);if(r.status<500)return r}catch{if(controller.signal.aborted)throw Error()}
+   return readConfig(false)
+  })().then(async res=>{
    if(!res.ok)throw new Error();const data=await res.json() as PublicConfig;
    if(data.projectUrl!==CLINXEL_PROJECT_URL||!data.publishableKey||data.publishableKey.startsWith('sb_secret_'))throw new Error();
    if(!data.operatorConfigured){setError('Study administrator is not configured.');return;}
    setConfig(data);
   }).catch(()=>{if(!disposed)setError('Secure backend unavailable. Refresh to retry.');}).finally(()=>clearTimeout(timer));
   return()=>{disposed=true;controller.abort();clearTimeout(timer);};
- },[]);
+ },[attempt]);
  useEffect(()=>{const expire=()=>{signOut(true);setError('Your session ended. Sign in again.');};window.addEventListener('clinxel-session-expired',expire);return()=>window.removeEventListener('clinxel-session-expired',expire);},[config]);
  useEffect(()=>{
    if(!session)return;
@@ -77,7 +82,10 @@ export default function EdgeLogin() {
    const readSession=(regional:boolean)=>fetch(edgeUrl(mode==='platform'?'/platform/session?portal='+portal:'/api/users',regional),{headers:{Authorization:'Bearer '+token},cache:'no-store',signal:AbortSignal.timeout(20000)});
    let verified:Response;try{verified=await readSession(true);}catch{verified=await readSession(false);}
    if([502,503,504].includes(verified.status))verified=await readSession(false);
-   if(!verified.ok)throw new Error('Assigned access could not be verified.');const profile=await verified.json() as Session;
+   if(!verified.ok){
+    if(verified.status===401||verified.status===403)throw new Error(portal==='sponsor'?'Password accepted. Sponsor access could not be verified for this workspace. Check the workspace above or ask the platform owner to verify your assignment.':'Password accepted. Check your portal and assigned workspace.');
+    throw new Error('Workspace verification failed (HTTP '+verified.status+'). Retry shortly.');
+   }const profile=await verified.json() as Session;
    if(!profile?.currentUser?.id)throw new Error('Invalid workspace.');
    if(mode==='platform'?!profile.portals?.includes(portal||''):portalForRole(profile.currentUser.role)!==portal)throw new Error('This account belongs to a different portal. Select its assigned workspace.');
    return profile;
@@ -94,10 +102,12 @@ export default function EdgeLogin() {
   void (mode==='platform'?import('./pages/PlatformWorkspace'):import('./App')).catch(()=>{});
   try{
     const response=await fetch(CLINXEL_PROJECT_URL+'/auth/v1/token?grant_type=password',{method:'POST',headers:{apikey:config.publishableKey,'Content-Type':'application/json'},body:JSON.stringify({email:submittedEmail,password:submittedPassword}),cache:'no-store',redirect:'error',signal:AbortSignal.timeout(30000)});
-    const data=await response.json();if(!response.ok||typeof data.access_token!=='string')throw new Error('Sign-in unsuccessful. Check your credentials.');
+    if(response.status===429)throw Error('Too many attempts. Wait before trying again.');
+    if(response.status>=500)throw Error('Sign-in service unavailable. Please retry shortly.');
+    const data=await response.json();if(data.code==='email_not_confirmed'||data.error_code==='email_not_confirmed')throw Error('Confirm your email before signing in.');if(!response.ok||typeof data.access_token!=='string')throw new Error('Sign-in unsuccessful. Check your credentials.');
     const token=data.access_token;currentToken.current=token;
     await completeLogin(token);
-  }catch(e:any){signOut(true);setError(e.message||'Sign-in unsuccessful. Check your credentials and assigned access.');}finally{setBusy(false);}
+  }catch(e:any){signOut(true);setError(e.name==='TimeoutError'||e.name==='TypeError'?'Could not connect to the sign-in service. Check your connection and retry.':e.message||'Sign-in unsuccessful. Check your credentials and assigned access.');}finally{setBusy(false);}
  };
  const passwordSaved=()=>{signOut(true);setError('');setNotice('Password changed. Sign in using your new password.');};
  if(session){
@@ -116,12 +126,19 @@ export default function EdgeLogin() {
    <div className="absolute right-0 top-0 h-full w-1/2 opacity-30 bg-gradient-to-l from-teal-500/30 to-transparent pointer-events-none"/>
    <div className="relative max-w-2xl"><p className="text-sm font-medium text-teal-300">{mode==='platform'?'Integrated CTMS · EDC · eTMF':'CLINEXEL-PMP-001 · Version 2.0'}</p><h2 className="text-3xl sm:text-4xl font-bold mt-3 tracking-tight">Your clinical study workspace</h2><p className="text-slate-300 mt-3 text-base max-w-xl leading-relaxed">Select your organization to sign in using your assigned email and password.</p></div>
   </div>
-  <div className="mt-6 flex flex-wrap gap-2" aria-label="Workspace mode">{([ ['pmp','Existing PMP-001 study'],['platform','Multi-study platform'] ] as const).map(([key,label])=><button key={key} onClick={()=>{setMode(key);setError('');}} className={'px-4 py-2.5 rounded-xl border text-sm font-semibold '+(mode===key?'bg-teal-700 border-teal-700 text-white':'bg-white text-slate-700')}>{label}</button>)}</div><div className="mt-5 grid md:grid-cols-3 xl:grid-cols-4 gap-4 sm:gap-5">{portals.filter(p=>p.id!=='owner'||mode==='platform').map(p=><button key={p.id} onClick={()=>openPortal(p.id)} className="group bg-white border border-slate-200 rounded-2xl p-6 text-left shadow-sm transition-colors hover:border-teal-500 focus-visible:ring-2 focus-visible:ring-teal-500"><div className={'w-12 h-12 rounded-xl flex items-center justify-center '+p.style}><p.icon size={25}/></div><h3 className="mt-5 text-2xl font-bold text-navy-900">{p.name}</h3><p className="text-xs font-semibold text-teal-700 mt-1">{p.roles}</p><p className="mt-3 text-sm leading-relaxed text-slate-600 min-h-[60px]">{p.desc}</p><div className="pt-5 mt-4 border-t flex items-center justify-between text-sm font-semibold text-teal-800">Open portal <ArrowRight size={18}/></div></button>)}</div>
+  <div className="mt-6 flex flex-wrap gap-2" aria-label="Workspace mode">{([ ['pmp','Existing PMP-001 study'],['platform','Multi-study platform'] ] as const).map(([key,label])=><button key={key} onClick={()=>{setMode(key);if(config)setError('');}} className={'px-4 py-2.5 rounded-xl border text-sm font-semibold '+(mode===key?'bg-teal-700 border-teal-700 text-white':'bg-white text-slate-700')}>{label}</button>)}</div><div className="mt-5 grid md:grid-cols-3 xl:grid-cols-4 gap-4 sm:gap-5">{portals.filter(p=>p.id!=='owner'||mode==='platform').map(p=><button key={p.id} onClick={()=>openPortal(p.id)} className="group bg-white border border-slate-200 rounded-2xl p-6 text-left shadow-sm transition-colors hover:border-teal-500 focus-visible:ring-2 focus-visible:ring-teal-500"><div className={'w-12 h-12 rounded-xl flex items-center justify-center '+p.style}><p.icon size={25}/></div><h3 className="mt-5 text-2xl font-bold text-navy-900">{p.name}</h3><p className="text-xs font-semibold text-teal-700 mt-1">{p.roles}</p><p className="mt-3 text-sm leading-relaxed text-slate-600 min-h-[60px]">{p.desc}</p><div className="pt-5 mt-4 border-t flex items-center justify-between text-sm font-semibold text-teal-800">Open portal <ArrowRight size={18}/></div></button>)}</div>
   {error&&<p role="alert" className="text-rose-700 text-sm mt-3">{error}</p>}
  </section></div>:<div className="flex-1 px-5 sm:px-10 py-8 flex items-center justify-center"><section className="grid lg:grid-cols-[1fr_440px] max-w-5xl w-full bg-white rounded-3xl border border-slate-200 shadow-lg overflow-hidden">
   <div className="bg-navy-900 text-white p-8 sm:p-10 flex flex-col justify-between gap-12"><div><button disabled={busy} onClick={returnToPortals} className="flex gap-2 items-center text-slate-300 text-sm hover:text-white"><ArrowLeft size={16}/> All portals</button><div className="mt-10 bg-white/10 rounded-xl p-3 w-fit"><selected.icon size={28}/></div><h2 className="text-3xl font-bold mt-5">{selected.name} portal</h2><p className="text-teal-300 mt-2 text-sm">{selected.roles}</p><p className="mt-5 text-slate-300 leading-relaxed text-sm">{selected.desc}</p></div><div className="border-t border-white/15 pt-5 flex gap-2 text-xs text-slate-300"><ShieldCheck size={17} className="text-teal-300 shrink-0"/> Access is based on the account's verified role and site delegation.</div></div>
   <div className="p-7 sm:p-10"><h2 className="text-2xl font-bold">Sign in</h2><p className="text-sm text-slate-500 mt-2">Use the credentials provided by your sponsor administrator.</p>
-  <form id="clinxel-sign-in" onSubmit={signIn} autoComplete="on" className="space-y-4 mt-8">
+  {portal==='sponsor'&&<label className="block text-sm font-medium mt-4">Sponsor workspace
+   <select className="block w-full border rounded-xl p-3 mt-1" disabled={busy} value={mode} onChange={e=>{
+    const next=e.target.value as 'platform'|'pmp';
+    invalidateSavedPassword();clearPassword();setMode(next);setShow(false);setNotice('');if(config)setError('');
+    const saved=rememberedEmail(next,'sponsor');setEmail(saved);setRemember(!!saved);
+   }}><option value="platform">Multi-study platform · CRF Studio</option><option value="pmp">Existing PMP-001 study</option></select></label>}
+  {!config&&error&&<button className="text-teal-800 underline mt-3" onClick={()=>{setError('');retry(x=>x+1)}}>Retry connection</button>}
+  <form key={mode} id="clinxel-sign-in" onSubmit={signIn} autoComplete="on" className="space-y-4 mt-8">
    <label className="block text-sm font-medium">Email<input ref={usernameInput} id="clinxel-username" name="username" type="email" autoComplete="username" readOnly={busy} required defaultValue={email} onChange={e=>{invalidateSavedPassword();if(filledAccount.current&&filledAccount.current!==e.target.value.trim().toLowerCase())clearPassword();setEmail(e.target.value);}} className="mt-2 block w-full rounded-xl border border-slate-300 p-3 text-sm focus:ring-2 focus:ring-teal-600/30 focus:outline-none"/></label>
    <label className="block text-sm font-medium">Password<div className="relative mt-2"><input ref={passwordInput} id="clinxel-current-password" name="password" type={show?'text':'password'} autoComplete="current-password" readOnly={busy} required onInput={()=>{invalidateSavedPassword();filledAccount.current='';}} className="block w-full rounded-xl border border-slate-300 p-3 pr-11 text-sm focus:ring-2 focus:ring-teal-600/30 focus:outline-none"/><button type="button" disabled={busy} aria-label={show?'Hide password':'Show password'} className="absolute right-3 top-3 text-slate-500" onClick={()=>setShow(!show)}>{show?<EyeOff size={18}/>:<Eye size={18}/>}</button></div></label>
    <div className="rounded-xl bg-slate-50 border border-slate-200 p-3">

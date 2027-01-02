@@ -91,3 +91,14 @@ test('Protocol planner does not insert unsupported conditions, timing or fields'
  assert.equal(plan.forms[0].fields[0].type,'text');
  assert.deepEqual(planProtocol(['','  ']).forms,[]);
 });
+
+import {appendFields,fieldProblem} from '../src/lib/crfEditor.js';
+test('CRF editor supports empty restart, append, unique keys and limit',()=>{
+ const f={key:'field',type:'text' as const,label:'Test',required:false,source:''};
+ const rows=appendFields([f],[f,f]);
+ assert.deepEqual(rows.map(r=>r.key),['field','field_2','field_3']);
+ assert.equal(fieldProblem(rows),'');
+ assert.ok(fieldProblem([f,f]));assert.ok(fieldProblem([]));
+ assert.ok(fieldProblem([{...f,type:'select',options:['Yes',' Yes']}]));
+ assert.throws(()=>appendFields(Array(50).fill(f),[f]));
+});
