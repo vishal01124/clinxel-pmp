@@ -1,3 +1,4 @@
+import { Patient360 } from '../components/Patient360';
 import React, { useEffect, useState, useRef } from 'react';
 import { UserPlus, Search, ArrowLeft, AlertTriangle, CheckCircle2, FileText, Lock, Pencil } from 'lucide-react';
 import { apiFetch, ApiError, isHostedStaging } from '../lib/api';
@@ -290,6 +291,10 @@ export const PatientsPage: React.FC<{ initialFilter?: NavFilter; canEdit?: boole
 
         {/* Tab Content */}
         <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm text-xs space-y-4">
+          {isHostedStaging && activeTab === 'Overview' && (
+            <Patient360 key={p.id} visits={profile.visits} go={setActiveTab}
+              openVisit={id => {setOpenForm(undefined);setOpenVisitId(id);}} />
+          )}
           {activeTab === 'Overview' && (
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
               <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-1.5">
