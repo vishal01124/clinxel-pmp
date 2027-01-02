@@ -1,3 +1,4 @@
+import {parseSmartFields,type SmartField} from '../../server/services/smartCrf';
 import type {SuggestedField} from './advancedStudy';
 export function appendFields(current:SuggestedField[],incoming:SuggestedField[]){
  if(current.length+incoming.length>50)throw Error('A CRF can contain up to 50 fields. Remove fields or create another form.');
@@ -11,18 +12,14 @@ export function appendFields(current:SuggestedField[],incoming:SuggestedField[])
  }));
 }
 export function fieldProblem(fields:SuggestedField[]){
- const keys=new Set<string>();
- for(const [i,f] of fields.entries()){
-  const where='Field '+(i+1)+' — ';
-  if(!f.label.trim()||f.label.length>120)return where+'enter a label of up to 120 characters.';
-  if(!/^[a-z][a-z0-9_]{0,39}$/.test(f.key)||['constructor','prototype'].includes(f.key)||keys.has(f.key))return where+'use a unique key starting with a lowercase letter, up to 40 lowercase letters, numbers or underscores.';
-  keys.add(f.key);
-  if(f.type==='select'){
-   const opts=(f.options||[]).map(o=>o.trim());
-   if(opts.length<2||opts.length>30||new Set(opts).size!==opts.length||opts.some(o=>!o||o.length>100))return where+'enter 2–30 distinct choices separated by semicolons, up to 100 characters each.';
-  }
- }
- return fields.length?'':'Add a field to start.';
+ try{parseSmartFields(fields);return ''}catch(e){return (e as Error).message}
+}
+
+export function easyKey(label:string,fields:readonly {key:string}[],current?:string){
+ const base=label.toLowerCase().replace(/[^a-z0-9]+/g,'_').replace(/^[^a-z]+|_+$/g,'').slice(0,34)||'question';
+ const used=new Set(fields.filter(f=>f.key!==current).map(f=>f.key));
+ let key=base,n=2;while(used.has(key)||['constructor','prototype'].includes(key))key=base+'_'+n++;
+ return key;
 }
 
 export function crfDraftAccess(studyStatus:string, sponsor:boolean, admin:boolean, roles:string[]){
@@ -45,10 +42,8 @@ export function readPortableCrfDraft(raw:string):PortableCrfDraft{
   if(typeof v!=='string'||v.length>max)throw Error('Invalid draft text or field length.');
   return v;
  }
- const fields:SuggestedField[]=d.fields.map((f:any)=>{
-  if(!f||!['text','number','date','select'].includes(f.type)||typeof f.required!=='boolean')throw Error('Invalid CRF field definition.');
-  return {key:readText(f.key,40),label:readText(f.label,120),type:f.type,required:f.required,source:readText(f.source,4000),...(f.type==='select'?{options:Array.isArray(f.options)?f.options.map((o:unknown)=>readText(o,100)):[]}: {})};
- });
+ if(d.fields.some((f:any)=>!f||typeof f.required!=='boolean'||typeof f.source!=='string'))throw Error('Invalid CRF field definition.');
+ const fields:SuggestedField[]=parseSmartFields(d.fields).map(f=>({...f,source:f.source||''}));
  const issue=fieldProblem(fields);
  if(issue)throw Error(issue);
  return {format:'vilokzent-crf-draft-v1',code:readText(d.code,50),visit_code:readText(d.visit_code,50),visit_day:readText(d.visit_day,20),title:readText(d.title,120),source_ref:readText(d.source_ref,200),fields};
@@ -69,4 +64,20 @@ export function readDraftLibrary(raw:string):PortableCrfDraft[]{
  if(d?.format==='vilokzent-crf-draft-v1')return [readPortableCrfDraft(raw)];
  if(d?.format!=='vilokzent-crf-library-v1'||!Array.isArray(d.forms)||d.forms.length<1||d.forms.length>50)throw Error('Choose a VILOKZENT CRF draft or draft library JSON.');
  return d.forms.map((f:unknown)=>readPortableCrfDraft(JSON.stringify(f)));
+}
+
+// A readable, statistical-analysis-friendly data dictionary for the selected draft library.
+export function crfDictionaryRows(drafts:PortableCrfDraft[]){
+ const rows:Record<string,unknown>[]=[];
+ for(const d of drafts){
+  const visit=(fields:SmartField[],prefix='')=>{
+   for(const f of fields){
+    const path=prefix+f.key;
+    rows.push({'Form code':d.code,'Form title':d.title,'Visit':d.visit_code,'Field label':f.label,'Variable':path,'Input type':f.display||f.type,'Response options':f.options?.join(' | ')||'','Unit':f.unit||'','Required':f.required?'Yes':'No','Validation':[f.min!==undefined?'Min '+f.min:'',f.max!==undefined?'Max '+f.max:'',f.integer?'Whole number':''].filter(Boolean).join('; '),'Show when':f.visible_when?prefix+f.visible_when.field+' = '+f.visible_when.equals:'Always','Calculation':f.type==='bmi'?'BMI = '+f.weight_key+' / ('+f.height_key+' / 100)^2':'','Help':f.help||'','Protocol reference':f.source||d.source_ref});
+    if(f.columns)visit(f.columns,path+'[].');
+   }
+  };
+  visit(d.fields);
+ }
+ return rows;
 }

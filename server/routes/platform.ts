@@ -1,3 +1,4 @@
+import {parseSmartFields,cleanSmartData,smartFieldPaths,isSmartDefinition,type SmartField as Field} from '../services/smartCrf.js';
 import {Router,Request,Response} from 'express';
 import crypto from 'node:crypto';
 import {Buffer} from 'node:buffer';
@@ -372,22 +373,23 @@ platformRouter.post('/studies/:id/members/:member/status',endpoint(async(a,req)=
  const sid=String(req.params.id),b=req.body||{};need(await admin(sid));const row=await one('study_users','study_id=? AND id=?',sid,String(req.params.member));need(row,'Member not found.',404);need(typeof b.active==='boolean'&&txt(b.reason,500),'Status and reason required.',400);
  await db().prepare('UPDATE '+S+'study_users SET active=? WHERE id=? AND study_id=?').run(b.active,row.id,sid);await log(a,sid,String(row.site_id),'MEMBER_STATUS',String(row.id),b.reason);return {ok:true};
 }));
-type Field={key:string;label:string;type:string;required:boolean;options?:string[];columns?:Field[];height_key?:string;weight_key?:string};
-function definition(raw:any,nested=false):Field[]{
+function legacyDefinition(raw:any,nested=false):Field[]{
  need(Array.isArray(raw)&&raw.length>0&&raw.length<=(nested?12:50),'Define CRF fields (max 50, 12 per repeat group).',400);const keys=new Set<string>();
- const result:Field[]=raw.map((f:any)=>{const key=txt(f.key,40),label=txt(f.label,120),type=String(f.type);need(/^[a-z][a-z0-9_]{0,39}$/.test(key)&&!['constructor','prototype'].includes(key)&&!keys.has(key)&&label&&(nested?['text','number','date','select']:['text','number','date','select','repeat','bmi']).includes(type),'Invalid or duplicate field.',400);keys.add(key);
+ const result:Field[]=raw.map((f:any)=>{const key=txt(f.key,40),label=txt(f.label,120),type=String(f.type) as Field['type'];need(/^[a-z][a-z0-9_]{0,39}$/.test(key)&&!['constructor','prototype'].includes(key)&&!keys.has(key)&&label&&(nested?['text','number','date','select']:['text','number','date','select','repeat','bmi']).includes(type),'Invalid or duplicate field.',400);keys.add(key);
   let options:string[]|undefined;if(type==='select'){need(Array.isArray(f.options)&&f.options.length>=2&&f.options.length<=30&&f.options.every((x:unknown)=>txt(x,100)),'Provide 2–30 options.',400);options=[...new Set<string>(f.options.map((x:string)=>x.trim()))];need(options.length>=2,'Distinct options required.',400)}
-  return {key,label,type,required:f.required!==false,...(options?{options}:{}),...(type==='repeat'?{columns:definition(f.columns,true)}:{}),...(type==='bmi'?{height_key:txt(f.height_key,40),weight_key:txt(f.weight_key,40)}:{})};});
+  return {key,label,type,required:f.required!==false,...(options?{options}:{}),...(type==='repeat'?{columns:legacyDefinition(f.columns,true)}:{}),...(type==='bmi'?{height_key:txt(f.height_key,40),weight_key:txt(f.weight_key,40)}:{})};});
  for(const f of result.filter(f=>f.type==='bmi'))need(f.height_key!==f.weight_key&&result.some(x=>x.key===f.height_key&&x.type==='number')&&result.some(x=>x.key===f.weight_key&&x.type==='number'),'BMI requires distinct numeric height (cm) and weight (kg) fields.',400);
  return result;
 }
+function definition(raw:any):Field[]{try{return parseSmartFields(raw)}catch(e){throw new Problem(400,(e as Error).message)}}
 platformRouter.post('/studies/:id/forms',endpoint(async(a,req)=>{
  const sid=String(req.params.id),b=req.body||{};await design(sid);need(await admin(sid)||await siteRole(a,sid,null,['DM','PM']));
- const c=code(b.code),visit=code(b.visit_code),title=txt(b.title,120),ref=txt(b.source_ref,200),fields=definition(b.fields);
+ const c=code(b.code),visit=code(b.visit_code),title=txt(b.title,120),ref=txt(b.source_ref,200),smart=b.smart_version===1||isSmartDefinition(b.fields),fields=smart?definition(b.fields).map(f=>({...f,source:f.source||''})):legacyDefinition(b.fields);
+ const reviewRef=txt(b.investigator_review_ref,200);if(smart)need(reviewRef,'Document investigator review before saving this CRF draft.',400);
  need(c&&visit&&title&&ref,'CRF code, visit, title and protocol reference required.',400);need(!await one('forms','study_id=? AND code=?',sid,c),'CRF code already used. New versions require protocol amendment review.',409);
  const visitDay=b.visit_day===''||b.visit_day==null?null:Number(b.visit_day);need(visitDay===null||Number.isInteger(visitDay)&&visitDay>=-3650&&visitDay<=36500,'Invalid protocol visit day.',400);
  const fid=id();await db().prepare('INSERT INTO '+S+'forms(id,study_id,code,visit_code,title,definition,source_ref,created_by,visit_day) VALUES (?,?,?,?,?,?::jsonb,?,?,?)').run(fid,sid,c,visit,title,JSON.stringify(fields),ref,a.id,visitDay);
- await log(a,sid,null,'DRAFT_CRF',fid,ref);return {id:fid};
+ await log(a,sid,null,'DRAFT_CRF',fid,ref+(reviewRef?' | Investigator review reference: '+reviewRef:''));return {id:fid};
 }));
 platformRouter.post('/studies/:id/forms/:form/review',endpoint(async(a,req)=>{
  const sid=String(req.params.id),b=req.body||{};await design(sid);const f=await one('forms','study_id=? AND id=? FOR UPDATE',sid,String(req.params.form));need(f,'CRF not found.',404);
@@ -435,15 +437,16 @@ async function recalc(studyId:string,siteId:string,subject:string){
  const q=await db().prepare('SELECT count(*)::int n FROM '+S+'queries q JOIN '+S+'entries e ON e.id=q.entry_id WHERE q.study_id=? AND e.subject_id=? AND q.status<>\'Closed\'').get(studyId,subject);
  await db().prepare('UPDATE '+S+'subjects SET submitted_count=?,verified_count=?,open_queries=?,sdv_count=? WHERE study_id=? AND site_id=? AND id=?').run(counts?.submitted||0,counts?.verified||0,q?.n||0,counts?.sdv||0,studyId,siteId,subject);
 }
-function cleanData(fields:Field[],raw:any,submit:boolean){need(raw&&typeof raw==='object'&&!Array.isArray(raw),'Invalid CRF data.',400);const data:Record<string,unknown>={};for(const f of fields){if(f.type==='bmi')continue;const v=raw[f.key];if(v===''||v===null||v===undefined){need(!submit||!f.required,'Complete required field: '+f.label,400);continue}
-  if(f.type==='repeat'){need(Array.isArray(v)&&v.length<=50,'Maximum 50 rows: '+f.label,400);need(!submit||!f.required||v.length>0,'Add required rows: '+f.label,400);data[f.key]=v.map(row=>{const cleaned=cleanData(f.columns!,row,submit);need(!submit||Object.keys(cleaned).length>0,'Remove empty row: '+f.label,400);return cleaned;});}
+function legacyCleanData(fields:Field[],raw:any,submit:boolean){need(raw&&typeof raw==='object'&&!Array.isArray(raw),'Invalid CRF data.',400);const data:Record<string,unknown>={};for(const f of fields){if(f.type==='bmi')continue;const v=raw[f.key];if(v===''||v===null||v===undefined){need(!submit||!f.required,'Complete required field: '+f.label,400);continue}
+  if(f.type==='repeat'){need(Array.isArray(v)&&v.length<=50,'Maximum 50 rows: '+f.label,400);need(!submit||!f.required||v.length>0,'Add required rows: '+f.label,400);data[f.key]=v.map(row=>{const cleaned=legacyCleanData(f.columns!,row,submit);need(!submit||Object.keys(cleaned).length>0,'Remove empty row: '+f.label,400);return cleaned;});}
   else if(f.type==='number'){need((typeof v==='number'||typeof v==='string')&&String(v).trim()!==''&&Number.isFinite(Number(v)),'Invalid number: '+f.label,400);data[f.key]=Number(v)}
   else if(f.type==='date'){need(date(v),'Invalid date: '+f.label,400);data[f.key]=v}
   else{need(typeof v==='string'&&v.trim().length>0&&v.length<=1000&&(f.type!=='select'||f.options?.includes(v)),'Invalid value: '+f.label,400);data[f.key]=v}
  }
  for(const f of fields.filter(f=>f.type==='bmi')){const h=Number(data[f.height_key!]),w=Number(data[f.weight_key!]),bmi=w/(h/100)**2;need(!submit||!f.required||h>0&&w>0&&Number.isFinite(bmi),'Positive height and weight required for '+f.label,400);if(h>0&&w>0&&Number.isFinite(bmi))data[f.key]=Math.round(bmi*10)/10;}
  return data}
-function fieldPaths(data:Record<string,any>){const paths:string[]=[];for(const [key,value] of Object.entries(data)){if(Array.isArray(value)){if(!value.length)paths.push(key);else value.forEach((row,i)=>Object.keys(row).forEach(col=>paths.push(key+'.'+i+'.'+col)));}else paths.push(key);}return paths;}
+function cleanData(fields:Field[],raw:any,submit:boolean){if(!isSmartDefinition(fields))return legacyCleanData(fields,raw,submit);try{return cleanSmartData(fields,raw,submit)}catch(e){throw new Problem(400,(e as Error).message)}}
+const fieldPaths=smartFieldPaths;
 async function snapshot(a:Actor,studyId:string,siteId:string,entryId:string,revision:number,status:string,data:unknown,reason:string){await db().prepare('INSERT INTO '+S+'entry_versions(id,study_id,site_id,entry_id,revision,status,data,reason,actor_id) VALUES (?,?,?,?,?,?,?::jsonb,?,?)').run(id(),studyId,siteId,entryId,revision,status,JSON.stringify(data),reason,a.id)}
 platformRouter.get('/studies/:id/entries/:entry',endpoint(async(a,req)=>{const sid=String(req.params.id);await study(sid);need(!await can('sponsor_view',sid),'EDC entry not found.',404);const e=await one('entries','study_id=? AND id=?',sid,String(req.params.entry));need(e,'EDC entry not found.',404);return {...e,history:await all('entry_versions','entry_id=?',[e.id],'revision DESC')}}));
 platformRouter.post('/studies/:id/entries',endpoint(async(a,req)=>{

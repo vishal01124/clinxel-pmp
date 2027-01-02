@@ -316,7 +316,8 @@ test('isolated PostgreSQL schema, API reads, linked write workflows and rollback
       await platform(p1,'finance',undefined,404);
       await platform(p2,'crc',undefined,404);
       await platform(p1+'/subjects','crc',{site_id:siteB.id,code:'TEST'},423); // draft study
-      const form=await platform(p1+'/forms','dm',{code:'TESTFORM',visit_code:'V0',title:'Test baseline',source_ref:'Test §1',visit_day:0,fields:[{key:'test_value',label:'Test value',type:'number',required:true},{key:'predictor',label:'Synthetic predictor',type:'number',required:false},{key:'category',label:'Synthetic category',type:'select',required:false,options:['A','B']},{key:'height',label:'Height (cm)',type:'number',required:false},{key:'weight',label:'Weight (kg)',type:'number',required:false},{key:'bmi',label:'BMI',type:'bmi',height_key:'height',weight_key:'weight',required:false},{key:'lesions',label:'Lesions',type:'repeat',required:false,columns:[{key:'number',label:'Lesion',type:'number',required:true},{key:'location',label:'Location',type:'text',required:true}]}]});
+      const form=await platform(p1+'/forms','dm',{code:'TESTFORM',visit_code:'V0',title:'Test baseline',source_ref:'Test §1',visit_day:0,smart_version:1,investigator_review_ref:'Synthetic review record',fields:[{key:'test_value',label:'Test value',type:'number',min:1,max:100,required:true},{key:'event',label:'Event?',type:'select',display:'radio',options:['Yes','No'],required:false},{key:'detail',label:'Event detail',type:'text',required:true,visible_when:{field:'event',equals:'Yes'}},{key:'choice',label:'Symptoms',type:'multiselect',options:['A','B','Unknown'],required:false},{key:'predictor',label:'Synthetic predictor',type:'number',required:false},{key:'category',label:'Synthetic category',type:'select',required:false,options:['A','B']},{key:'height',label:'Height (cm)',type:'number',required:false},{key:'weight',label:'Weight (kg)',type:'number',required:false},{key:'bmi',label:'BMI',type:'bmi',height_key:'height',weight_key:'weight',required:false},{key:'lesions',label:'Lesions',type:'repeat',required:false,columns:[{key:'number',label:'Lesion',type:'number',required:true},{key:'location',label:'Location',type:'text',required:true}]}]});
+      await platform(p1+'/forms','dm',{code:'NO_REVIEW',visit_code:'V0',title:'Synthetic',source_ref:'Test',smart_version:1,fields:[{key:'test',label:'Test',type:'text',required:false}]},400);
       const followup=await platform(p1+'/forms','dm',{code:'FOLLOWUP',visit_code:'V1',visit_day:30,title:'Follow-up',source_ref:'Test §2',fields:[{key:'test_value',label:'Test value',type:'number',required:true}]});
       await platform(p1+'/control','sponsor',{action:'Activate',reason:'Test'},409);
       await platform(p1+'/forms/'+form.id+'/review','qa',{action:'Review',reason:'QA test'});
@@ -375,7 +376,11 @@ test('isolated PostgreSQL schema, API reads, linked write workflows and rollback
       await platform(p1+'/entries','crc',{subject_id:subject.id,form_id:form.id,data:{},status:'Submitted',expectedRevision:1},400);
       await platform(p1+'/entries','crc',{subject_id:subject.id,form_id:form.id,data:{test_value:42},status:'Submitted',expectedRevision:0},409);
       await platform(p1+'/entries','crc',{subject_id:subject.id,form_id:form.id,data:{test_value:42,lesions:[{number:1}]},status:'Submitted',expectedRevision:draft.revision},400);
-      const submitted=await platform(p1+'/entries','crc',{subject_id:subject.id,form_id:form.id,data:{test_value:42,height:170,weight:70,bmi:999,lesions:[{number:1,location:'Synthetic artery'}]},status:'Submitted',expectedRevision:draft.revision});
+      await platform(p1+'/entries','crc',{subject_id:subject.id,form_id:form.id,data:{test_value:101},status:'Submitted',expectedRevision:draft.revision},400);
+      await platform(p1+'/entries','crc',{subject_id:subject.id,form_id:form.id,data:{test_value:42,event:'Yes'},status:'Submitted',expectedRevision:draft.revision},400);
+      await platform(p1+'/entries','crc',{subject_id:subject.id,form_id:form.id,data:{test_value:42,choice:['A','Unknown']},status:'Submitted',expectedRevision:draft.revision},400);
+      const submitted=await platform(p1+'/entries','crc',{subject_id:subject.id,form_id:form.id,data:{test_value:42,event:'No',detail:'Hidden answer',choice:['A','B'],height:170,weight:70,bmi:999,lesions:[{number:1,location:'Synthetic artery'}]},status:'Submitted',expectedRevision:draft.revision});
+      assert.equal(submitted.data.detail,undefined);assert.deepEqual(submitted.data.choice,['A','B']);
       assert.equal(submitted.data.bmi,24.2);
       assert.equal((await platform(p1+'?view=overview','sponsor')).trend[0].enrolled,1);
       const comparison=await platform(p1+'/subjects/'+subject.id+'/compare?form='+followup.id,'crc');
@@ -400,7 +405,7 @@ test('isolated PostgreSQL schema, API reads, linked write workflows and rollback
       const attested=await platform(p1+'/entries/'+submitted.id,'cra');
       assert.deepEqual(attested.history.map((r:any)=>r.revision),[3,2,1]);
       assert.equal(attested.history[1].data.test_value,42);
-      for(const field of ['test_value','height','weight','bmi','lesions.0.number','lesions.0.location'])await platform(p1+'/entries/'+submitted.id+'/sdv','cra',{field,status:'Verified',reason:'Test source',expectedRevision:attested.revision});
+      for(const field of ['test_value','event','choice','height','weight','bmi','lesions.0.number','lesions.0.location'])await platform(p1+'/entries/'+submitted.id+'/sdv','cra',{field,status:'Verified',reason:'Test source',expectedRevision:attested.revision});
       assert.equal((await platform(p1+'?view=overview','sponsor')).overdue[0].overdue,0);
       assert.equal((await platform(p1+'?view=overview','sponsor')).stats.sdv,1);
       const next=await platform(p1+'/entries','crc',{subject_id:subject.id,form_id:followup.id,data:{test_value:43},status:'Submitted',expectedRevision:0});

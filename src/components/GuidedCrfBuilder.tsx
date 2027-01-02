@@ -1,0 +1,34 @@
+import React,{useState} from 'react';
+import {ArrowRight,ClipboardCheck,Check,ChevronLeft} from 'lucide-react';
+import {CRF_SECTIONS,emptyBrief,guidedDrafts,recommendedSections,type StudyBrief} from '../lib/guidedCrf';
+import type {PortableCrfDraft} from '../lib/crfEditor';
+const input='w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm focus:ring-2 focus:ring-teal-500/30';
+export default function GuidedCrfBuilder({title,reference,generate}:{title?:string;reference?:string;generate:(drafts:PortableCrfDraft[])=>void}){
+ const [brief,setBrief]=useState<StudyBrief>({...emptyBrief,title:title||'',reference:reference||''}),[step,setStep]=useState(1),[selected,setSelected]=useState<string[]>([]);
+ const change=(k:keyof StudyBrief,v:string)=>setBrief(b=>({...b,[k]:v}));
+ const recommendations=recommendedSections(brief);
+ const groups=[...new Set(CRF_SECTIONS.map(s=>s.group))];
+ return <section className="border border-teal-200 rounded-xl bg-slate-50 p-4 sm:p-5 space-y-4">
+ <div className="flex items-center justify-between gap-3"><div className="font-bold text-navy-900 flex gap-2 items-center"><ClipboardCheck size={20} className="text-teal-700"/> {step===1?'Tell us about your study':'Choose the CRF sections'}</div><span className="text-xs font-semibold text-teal-700">Step {step} of 2</span></div>
+ <div className="grid grid-cols-2 gap-1"><div className="h-1.5 bg-teal-600 rounded-full"/><div className={'h-1.5 rounded-full '+(step===2?'bg-teal-600':'bg-slate-200')}/></div>
+ {step===1?<><p className="text-sm text-slate-600">Fill what you know. Leave unknown details blank and verify them with the investigator.</p>
+ <div className="grid sm:grid-cols-2 gap-3">
+ <label className="text-sm font-medium sm:col-span-2">Study title <span className="text-rose-600">*</span><input className={input+' mt-1'} maxLength={180} placeholder="Enter your study title" value={brief.title} onChange={e=>change('title',e.target.value)}/></label>
+ <label className="text-sm font-medium">Study design<select className={input+' mt-1'} value={brief.design} onChange={e=>change('design',e.target.value)}><option value="">Not sure / select</option>{['Observational cohort','Retrospective study','Cross-sectional study','Registry / PMS / PMCF','Interventional trial','Randomized controlled trial','Other'].map(x=><option key={x}>{x}</option>)}</select></label>
+ <label className="text-sm font-medium">Disease / condition<input className={input+' mt-1'} maxLength={200} value={brief.condition} placeholder="e.g. acute coronary syndrome" onChange={e=>change('condition',e.target.value)}/></label>
+ <label className="text-sm font-medium">Study population<input className={input+' mt-1'} maxLength={200} value={brief.population} placeholder="Who will be included?" onChange={e=>change('population',e.target.value)}/></label>
+ <label className="text-sm font-medium">Study duration<input className={input+' mt-1'} maxLength={100} value={brief.duration} placeholder="e.g. 6 months" onChange={e=>change('duration',e.target.value)}/></label>
+ <label className="text-sm font-medium sm:col-span-2">Study objectives<textarea className={input+' mt-1'} rows={3} maxLength={3000} value={brief.objectives} placeholder="What will the study measure?" onChange={e=>change('objectives',e.target.value)}/></label>
+ <label className="text-sm font-medium sm:col-span-2">Protocol reference (if known)<input className={input+' mt-1'} value={brief.reference} maxLength={200} onChange={e=>change('reference',e.target.value)} placeholder="Protocol ID, version, date"/></label>
+ </div>
+ <details className="border rounded-lg bg-white p-3"><summary className="cursor-pointer text-sm font-semibold">Add exact protocol criteria, outcomes or special requirements (optional)</summary><div className="grid sm:grid-cols-2 gap-3 mt-3">{([['inclusion','Inclusion criteria — one per line'],['exclusion','Exclusion criteria — one per line'],['endpoints','Outcome labels — one per line'],['requirements','Additional requirements']] as const).map(([key,label])=><label key={key} className="text-sm">{label}<textarea className={input+' mt-1'} rows={3} maxLength={3000} value={brief[key]} onChange={e=>change(key,e.target.value)}/></label>)}</div></details>
+ <button type="button" disabled={!brief.title.trim()} className="flex items-center gap-2 rounded-lg bg-teal-700 px-4 py-2.5 text-white font-semibold text-sm disabled:opacity-40" onClick={()=>{setSelected(recommendations);setStep(2)}}>Suggest CRF sections <ArrowRight size={16}/></button></>:<>
+ <p className="text-sm text-slate-600">Suggested sections are checked. Keep only what your study needs — all questions will be editable.</p>
+ <div className="flex flex-wrap gap-2"><button type="button" onClick={()=>setSelected(recommendations)} className="border bg-white rounded-lg px-3 py-2 text-sm text-teal-800">Recommended only</button><button type="button" onClick={()=>setSelected(CRF_SECTIONS.map(s=>s.id))} className="border bg-white rounded-lg px-3 py-2 text-sm">Select all</button><button type="button" onClick={()=>setSelected([])} className="border bg-white rounded-lg px-3 py-2 text-sm">Clear</button></div>
+ {groups.map(g=><div key={g} className="space-y-2"><h4 className="text-xs uppercase text-slate-500 font-semibold tracking-wide">{g}</h4><div className="grid sm:grid-cols-2 gap-2">{CRF_SECTIONS.filter(s=>s.group===g).map(s=><label key={s.id} className={'rounded-lg p-3 border flex gap-3 cursor-pointer '+(selected.includes(s.id)?'border-teal-300 bg-white':'bg-white/60')}><input type="checkbox" className="mt-1" checked={selected.includes(s.id)} onChange={e=>setSelected(old=>e.target.checked?[...old,s.id]:old.filter(x=>x!==s.id))}/><span><b className="block text-sm">{s.title}</b><span className="block text-xs text-slate-500">{s.description}</span></span></label>)}</div></div>)}
+ {selected.includes('ELIG')&&!brief.inclusion.trim()&&!brief.exclusion.trim()&&<p className="text-sm bg-amber-50 rounded-lg p-3 text-amber-900">No exact eligibility criteria supplied. An investigator assessment placeholder will be generated; define the approved criteria before finalizing.</p>}
+ {selected.includes('OUTCOME')&&!brief.endpoints.trim()&&<p className="text-sm bg-amber-50 rounded-lg p-3 text-amber-900">No exact outcomes supplied. Add approved endpoint definitions and time points during review.</p>}
+ <div className="flex flex-wrap gap-2"><button type="button" className="flex items-center gap-1 rounded-lg border bg-white px-3 py-2 text-sm" onClick={()=>setStep(1)}><ChevronLeft size={16}/> Edit study details</button><button type="button" disabled={!selected.length} className="flex items-center gap-2 bg-teal-700 text-white rounded-lg px-4 py-2 font-semibold text-sm disabled:opacity-40" onClick={()=>generate(guidedDrafts(brief,selected))}><Check size={16}/> Generate {selected.length} editable CRFs</button></div>
+ </>}
+ </section>
+}

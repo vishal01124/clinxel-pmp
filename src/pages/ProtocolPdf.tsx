@@ -63,8 +63,8 @@ export default function ProtocolPdf({apply,generateLibrary}:{apply:(fields:Sugge
   try{const fields=await suggest(text,n,status);apply(fields,n,undefined,file?.name);status(fields.length+' source-matched suggestions. Review for omissions and verify each type.')}
   catch(e){status((e as Error).message)}finally{lock(false)}
  }
- return <section className="rounded-xl border bg-slate-50 p-4 space-y-3 text-sm"><h3 className="font-bold">Protocol PDF → Suggested CRFs</h3>
- <p>Upload a protocol PDF without patient information. The built-in rule-based assistant scans readable pages and suggests editable CRFs without installing an AI model. Optional page-level AI uses a supported browser.</p>
+ return <section className="rounded-xl border bg-slate-50 p-4 space-y-3 text-sm"><h3 className="font-bold">Upload protocol PDF</h3>
+ <p>Choose your protocol PDF (no patient information). Suggested forms are created automatically and appear in Your CRFs below.</p>
  <fieldset disabled={busy} className="space-y-3">
  <label className="flex flex-wrap items-center gap-3 rounded-xl bg-white border-2 border-dashed border-teal-300 p-4 cursor-pointer">
  <span className="inline-flex items-center rounded-lg bg-teal-700 px-4 py-2.5 text-white font-semibold">{file?'Replace protocol PDF':'Upload protocol PDF'}</span>
@@ -72,18 +72,18 @@ export default function ProtocolPdf({apply,generateLibrary}:{apply:(fields:Sugge
  <input aria-label="Upload protocol PDF" className="sr-only" type="file" accept="application/pdf,.pdf" onChange={e=>{const f=e.target.files?.[0];if(f)void load(f);e.target.value=''}}/></label>
  {pages.length>0&&<>
  <div className="bg-white rounded-xl border p-4 space-y-3">
- <div className="flex flex-wrap justify-between gap-2"><h4 className="font-bold text-teal-900">Suggested form library</h4><span>{plan.readable}/{pages.length} pages read · {plan.forms.length} candidate forms</span></div>
- <p className="text-slate-600">Suggestions are based on matched protocol text, not an approved CRF. Check page evidence, add omitted fields, confirm visit assignments, types, units and required criteria. No forms are automatically published.</p>
+ <div className="flex flex-wrap justify-between gap-2"><h4 className="font-bold text-teal-900">Protocol analysis</h4><span>{plan.readable}/{pages.length} pages read · {plan.forms.length} candidate forms</span></div>
+ <p className="text-slate-600">Check the generated forms below. Verify the suggested fields, visit schedule and source; a text match is not an approved CRF.</p>
  {plan.unreadable.length>0&&<div className="bg-amber-50 border border-amber-200 p-3 rounded-lg space-y-2"><p>{plan.unreadable.length} page(s) have no readable text. English OCR can read these locally; this may take time.</p><button type="button" className="bg-teal-700 text-white rounded-lg px-3 py-2" onClick={readAll}>Read all scanned pages &amp; update suggestions</button></div>}
  {Object.keys(batch).length>0&&<p className="text-amber-800">OCR matches are unverified. Open the original PDF or use page OCR below to check source images.</p>}
  {!plan.forms.length&&<p>No supported field phrases found yet. Try OCR, optional AI or manual specifications.</p>}
  {generateLibrary&&plan.forms.length>0&&<button type="button" className="border border-teal-600 text-teal-800 font-semibold rounded-lg px-3 py-2" onClick={()=>generateLibrary(plan.forms,file?.name||'Protocol PDF')}>Add all suggested CRFs to draft library</button>}
- <div className="grid lg:grid-cols-2 gap-3">{plan.forms.map(form=><article key={form.code} className="border rounded-xl p-3 space-y-2">
+ <details><summary className="cursor-pointer font-semibold text-teal-800">Show source evidence and individual suggestions</summary><div className="grid lg:grid-cols-2 gap-3 mt-3">{plan.forms.map(form=><article key={form.code} className="border rounded-xl p-3 space-y-2">
  <div className="flex justify-between items-start gap-2"><h5 className="font-semibold">{form.title}</h5><span className="text-xs whitespace-nowrap">{form.fields.length} fields</span></div>
  <p className="text-xs text-slate-500">Evidence pages: {form.pages.join(', ')} · Visit assignment required</p>
  <details><summary className="cursor-pointer text-teal-800">Review matched fields and sources</summary><ul className="space-y-2 mt-2">{form.fields.map(f=><li key={f.key}><strong>{f.label}</strong><p className="text-xs text-slate-600">{f.source}</p></li>)}</ul></details>
  <button type="button" className="bg-teal-700 text-white rounded-lg px-3 py-2" onClick={()=>apply(form.fields,form.pages[0],form,file?.name)}>Generate / edit CRF draft</button>
- </article>)}</div></div>
+ </article>)}</div></details></div>
  <details><summary className="cursor-pointer font-semibold">Optional: inspect a PDF page, OCR or use on-device AI</summary><div className="space-y-3 pt-3"><label className="block">Page <select className="border p-2 rounded-lg" value={n} onChange={e=>{const next=Number(e.target.value);select(next);edit(scans[next]?.text??batch[next]??pages[next-1]);check(false);status('')}}>{pages.map((p,i)=><option key={i} value={i+1}>{i+1} / {pages.length} · {(scans[i+1]||batch[i+1])?'OCR ready':p.slice(0,55)||'Scanned / no text'}</option>)}</select></label>
  <button type="button" className="border border-teal-600 rounded-lg px-4 py-2 font-semibold text-teal-800" onClick={read}>{scan?'Read page again with OCR':'Read page with OCR'}</button>
  {batch[n]&&!scan&&<p className="text-amber-800">Read this page with OCR again to view and verify its source image before copying or using page AI.</p>}

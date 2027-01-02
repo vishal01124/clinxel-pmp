@@ -139,6 +139,7 @@ test('CRF Studio exposes manual and PDF paths and preserves a multi-form draft l
  assert.ok(drafts.every(d=>d.visit_code===''&&d.visit_day===''&&d.source_ref.includes('PDF page(s)')));
  assert.ok(drafts.flatMap(d=>d.fields).every(f=>!f.required&&f.source.startsWith('Page ')));
  assert.deepEqual(readDraftLibrary(JSON.stringify(draftLibrary(drafts))),drafts);
+
  assert.deepEqual(readDraftLibrary(JSON.stringify(drafts[0])),[drafts[0]]);
  assert.throws(()=>readDraftLibrary(JSON.stringify({format:'vilokzent-crf-library-v1',forms:[...drafts,{...drafts[0],fields:[]}]})));
 });
@@ -146,4 +147,48 @@ test('Dashboard metric cards are real keyboard-accessible buttons',()=>{
  const user={id:'sample',username:'sample',full_name:'Sample',email:'sample@example.invalid',role:'Sponsor',organization:'Synthetic',status:'Active',can_access_pii:0,permissions_json:'{}',delegation_valid_from:'',delegation_valid_to:''};
  const html=renderToStaticMarkup(createElement(WorkspaceDashboard,{user,onNavigate:()=>{}}));
  for(const label of ['Active sites','Enrolled subjects','Open queries','Overdue queries'])assert.ok(html.includes('aria-label="'+label+' — view details"'));
+});
+
+import {CRF_SECTIONS,emptyBrief,guidedDrafts,recommendedSections,simpleQuestion} from '../src/lib/guidedCrf.js';
+import {parseSmartFields,cleanSmartData,fieldComplete,visibleField,smartFieldPaths,pruneHidden,isSmartDefinition} from '../server/services/smartCrf.js';
+import {crfDictionaryRows} from '../src/lib/crfEditor.js';
+import {renameQuestion} from '../src/components/CrfQuestionEditor.js';
+test('beginner guided CRF library includes all 21 selectable sections, precise user criteria and no invented thresholds',()=>{
+ const brief={...emptyBrief,title:'Synthetic study',design:'Observational cohort',objectives:'Assess blood pressure and outcomes',condition:'Test condition',inclusion:'Documented diagnosis',exclusion:'Declined participation',endpoints:'Documented outcome at follow-up',reference:'P v1'};
+ assert.equal(CRF_SECTIONS.length,21);
+ const chosen=CRF_SECTIONS.map(s=>s.id),drafts=guidedDrafts(brief,chosen);
+ assert.equal(drafts.length,21);
+ assert.ok(drafts.every(d=>!fieldProblem(d.fields)&&d.visit_day===''));
+ const elig=drafts.find(d=>d.code==='ELIG')!;assert.ok(elig.fields.some(f=>f.label==='Documented diagnosis'&&f.source.includes('Documented diagnosis')));
+ assert.ok(!guidedDrafts({...emptyBrief,title:'Test'},['ELIG'])[0].fields.some(f=>f.key.startsWith('inclusion_')));
+ assert.ok(recommendedSections(brief).includes('VITALS'));
+ assert.ok(!drafts.some(d=>d.fields.some(f=>f.max!==undefined)));
+ assert.deepEqual(readDraftLibrary(JSON.stringify(draftLibrary(drafts))),drafts);
+ const dictionary=crfDictionaryRows(drafts);assert.ok(dictionary.some(row=>row.Variable==='bmi'&&String(row.Calculation).includes('BMI')));assert.ok(dictionary.some(row=>String(row.Variable).includes('[].')));
+ assert.equal(isSmartDefinition([{key:'test',label:'Legacy',type:'number',required:true}]),false);assert.equal(isSmartDefinition(drafts[0].fields),true);
+ assert.equal(simpleQuestion('Body Weight','number',[]).key,'body_weight');
+ assert.equal(simpleQuestion('Body Weight','number',[simpleQuestion('Body Weight','number',[])]).key,'body_weight_2');
+});
+test('smart rules are shared, conditionals hide stale values, choices validate and BMI is computed from approved units',()=>{
+ const fields=parseSmartFields([
+ {key:'event',label:'Event?',type:'select',options:['Yes','No'],display:'radio',required:true},
+ {key:'details',label:'Details',type:'text',required:true,visible_when:{field:'event',equals:'Yes'}},
+ {key:'symptoms',label:'Symptoms',type:'multiselect',options:['A','B','Unknown'],required:false},
+ {key:'height',label:'Height',type:'number',unit:'cm',min:1,required:false},
+ {key:'weight',label:'Weight',type:'number',unit:'kg',required:false},
+ {key:'bmi',label:'BMI',type:'bmi',height_key:'height',weight_key:'weight',required:false},
+ {key:'medi',label:'Meds',type:'repeat',required:false,columns:[{key:'medicine',label:'Medicine',type:'text',required:true}]}]);
+ assert.equal(visibleField(fields[1],{event:'No'}),false);
+ assert.equal(fieldComplete(fields[1],{event:'No'}),true);
+ assert.throws(()=>cleanSmartData(fields,{event:'Yes'},true),/Complete required field/);
+ assert.throws(()=>cleanSmartData(fields,{event:'No',symptoms:['A','Unknown']},true),/cannot be combined/);
+ assert.throws(()=>cleanSmartData(fields,{event:'No',height:0},true),/minimum/);
+ assert.throws(()=>cleanSmartData(fields,{event:'No',medi:[{}]},true),/required field/);
+ const out=cleanSmartData(fields,{event:'No',details:'stale',symptoms:['A','B'],height:170,weight:70,bmi:999,medi:[{medicine:'Synthetic'}]},true);
+ assert.equal(out.bmi,24.2);assert.ok(!('details' in out));assert.deepEqual(out.symptoms,['A','B']);
+ assert.ok(smartFieldPaths(out).includes('symptoms'));assert.ok(smartFieldPaths(out).includes('medi.0.medicine'));
+ assert.deepEqual(pruneHidden(fields,{event:'No',details:'stale'}),{event:'No'});
+ assert.throws(()=>parseSmartFields([fields[1],fields[0]]),/earlier unconditional/);
+ assert.throws(()=>parseSmartFields([{...fields[3],max:0}]),/Minimum exceeds/);
+ const renamed=renameQuestion(fields.map(f=>({...f,source:''})),0,'event_present');assert.equal(renamed[1].visible_when?.field,'event_present');
 });
