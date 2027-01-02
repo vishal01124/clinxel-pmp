@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import StudyDashboardCharts from './StudyDashboardCharts';
 import {
   Building2,
   CalendarClock,
@@ -86,6 +87,7 @@ export default function PlatformMetrics({
               Open study →
             </button>
           )}
+          {id && <button className="vz-toggle" onClick={()=>open(id,'Presentation data')}>Presentation data →</button>}
         </div>
       )}
       {data ? (
@@ -207,9 +209,9 @@ function Cards({
     <>
       <div className="vz-panels">
         <button className="vz-recruit" onClick={() => toggle('Recruitment')}>
-          <span className="vz-people" aria-hidden="true" />
+          {enrolled!==null&&<span className="vz-people" aria-hidden="true" />}
           <span className="vz-count">
-            <b>Site recruitment</b>
+            <b>{restricted ? 'Site recruitment' : 'Recruitment progress'}</b>
             <span>
               <strong>{format(enrolled)}</strong> /{' '}
               {target ? format(target) : '—'}
@@ -271,6 +273,7 @@ function Cards({
           <RefreshCw size={15} />
           Refresh
         </button>
+        <button className="vz-toggle" onClick={()=>go('Presentation data')}>Presentation data →</button>
         <button
           className="vz-registry"
           onClick={() => go(clinical ? 'EDC' : 'Sites & access')}
@@ -390,6 +393,7 @@ function Cards({
           )}
         </section>
       )}
+      <StudyDashboardCharts data={data} tasks={tasks} today={today} go={go}/>
     </>
   );
 }

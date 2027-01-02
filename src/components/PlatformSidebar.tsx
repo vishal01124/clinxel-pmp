@@ -18,6 +18,7 @@ const sections = [
     'Command Center',
     [
       'Overview',
+      'Presentation data',
       'Sponsor Analytics',
       'Administration',
       'Sites & access',

@@ -1,0 +1,45 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {applyDemo,seedStudy,summarizeDemo,demoRoles,demoModules} from '../src/lib/studyPresentation';
+import {dashboardSeries} from '../src/lib/studyDashboard';
+const day='2027-01-02',at=day+'T12:00:00Z';
+test('each study receives an independent synthetic scenario with every demo module populated',()=>{
+ const a=seedStudy('A',day),b=seedStudy('B',day);
+ assert.ok(a.subjects.length>0&&a.visits.length>0&&a.queries.length>0&&a.invoices.length>0);
+ const direct=['Overview','Patients & EDC','Follow-ups','Queries','Monitoring & SDV','Finance','Randomization & supply','Audit'];
+ for(const module of demoModules)if(!direct.includes(module))assert.ok(a.records.some(r=>r.module===module),module);
+ const c=applyDemo(a,'CRC',{id:'SIM-A',action:'Screen fictional subject'},at);
+ assert.equal(c.subjects.length,a.subjects.length+1);assert.equal(a.events.length,b.events.length);
+ const pi=c.subjects.at(-1)!;
+ assert.throws(()=>applyDemo(c,'CRC',{id:pi.id,action:'Enroll example'},at));
+ const d=applyDemo(c,'PI',{id:pi.id,action:'Enroll example'},at);
+ assert.equal(d.visits.filter(v=>v.subject===pi.id).length,3);
+ assert.equal(summarizeDemo(d,day).data.stats.enrolled,summarizeDemo(a,day).data.stats.enrolled+1);
+ assert.equal(summarizeDemo(b,day).data.stats.enrolled,seedStudy('B',day).subjects.filter(p=>['Enrolled','Completed','Withdrawn'].includes(p.status)).length);
+});
+test('role-specific review and payments update connected counts and prevent duplicate transitions',()=>{
+ let s=seedStudy('A',day);
+ const q=s.queries.find(r=>r.status==='Open')!;
+ s=applyDemo(s,'CRC',{id:q.id,action:'Answer sample query'},at);
+ assert.throws(()=>applyDemo(s,'Auditor',{id:q.id,action:'Close sample query'},at));
+ s=applyDemo(s,'DM',{id:q.id,action:'Close sample query'},at);
+ assert.equal(s.queries.find(r=>r.id===q.id)?.status,'Closed');
+ assert.throws(()=>applyDemo(s,'Finance',{id:'SIM-INV02',action:'Match sample receipt'},at));
+ s=applyDemo(s,'Finance',{id:'SIM-INV02',action:'Check invoice'},at);
+ s=applyDemo(s,'Sponsor',{id:'SIM-INV02',action:'Approve sample invoice'},at);
+ s=applyDemo(s,'Finance',{id:'SIM-INV02',action:'Match sample receipt'},at);
+ assert.throws(()=>applyDemo(s,'Finance',{id:'SIM-INV02',action:'Match sample receipt'},at));
+ assert.equal(s.invoices[1].paid,8000);
+ for(const role of ['PM','QA','Medical Monitor','Platform Owner'])assert.ok(s.records.some(r=>r.next?.role===role));
+ assert.ok(demoRoles.includes('Auditor'));
+});
+test('dashboard respects study scope, missing metrics, and task status definitions',()=>{
+ const data={study:{id:'A',target:1500},grants:[{role:'CRC',site_id:'s'}],sites:[{id:'s',code:'01',target:10,status:'Active'}],siteStats:[{site_id:'s',enrolled:3}],stats:{enrolled:3,screened:5,queries:2,sdv:1,submitted:2},overdue:[{overdue:1}]};
+ const tasks=[{kind:'task',site_id:'s',reference:'FOLLOWUP:VISIT',status:'Approved'},{kind:'task',site_id:'s',reference:'FOLLOWUP:VISIT',status:'Draft',due_date:'2027-01-01'},{kind:'task',site_id:null,reference:'FOLLOWUP:VISIT',status:'Draft',due_date:'2027-01-03'}];
+ const chart=dashboardSeries(data,tasks,null,day);
+ assert.deepEqual(chart.site[0].values,[3,10]);
+ assert.deepEqual(chart.visits?.map(r=>r.values),[[1,0,1],[0,1,0]]);
+ assert.deepEqual(chart.queries.map(r=>r.values),[[1],[1]]);
+ assert.equal(dashboardSeries({...data,siteStats:[{site_id:'s'}]},null,null,day).site[0].values[0],null);
+ assert.equal(dashboardSeries(data,null,null,day).visits,null);
+});

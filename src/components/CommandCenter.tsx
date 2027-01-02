@@ -167,20 +167,32 @@ export function CommandCenter({
     if (allowed('monitoring')) sources.monitoring = '/api/monitoring';
     if (allowed('patients')) sources.patients = '/api/participants';
     if (studyId && study && modules.some((m) => m.title === 'EDC')) {
-      sources.subjects = '/platform/studies/' + studyId + '/subjects?page=1&limit=25';
-      sources.issues = '/platform/studies/' + studyId + '/queries?page=1&limit=25';
+      sources.subjects = '/platform/studies/' + studyId + '/subjects';
+      sources.issues = '/platform/studies/' + studyId + '/queries';
     }
     Promise.all(
       Object.entries(sources).map(async ([name, path]) => {
         try {
-          let data = await apiFetch<any>(path);
+          let data:any;
+          if(name==='subjects'||name==='issues'){
+            const rows:Row[]=[];
+            for(let page=1;alive&&page<=50;page++){
+              const part=await apiFetch<any>(path+'?page='+page+'&limit=100');
+              if(!Array.isArray(part.rows)||!Number.isSafeInteger(part.total)||part.total<0)throw Error();
+              rows.push(...part.rows);
+              if(rows.length===part.total&&new Set(rows.map(r=>r.id)).size===rows.length){data={rows};break}
+              if(!part.rows.length||rows.length>=part.total)throw Error();
+            }
+            if(!alive)return;
+            if(!data)throw Error('Search scope exceeds the loaded-record limit.');
+          }else data=await apiFetch<any>(path);
           if (name === 'operations') data = data.records;
           if (name === 'monitoring') data = data.pendingSdv;
           if (name === 'subjects' || name === 'issues') data = data.rows;
           if (!Array.isArray(data)) throw Error();
           const rows = data.map((r: Row) => ({
             id: r.id,
-            code: code(r) || r.code,
+            code: code(r) || r.code || r.subject_code,
             screen: r.screening_id,
             site: r.site_code,
             visit: r.visit_number,
