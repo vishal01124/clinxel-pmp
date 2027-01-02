@@ -1,13 +1,16 @@
 import React,{useEffect,useMemo,useRef,useState} from 'react';
 import {suggest} from '../lib/drafting';
+import {protocolAnalysis,type ProtocolAnalysis} from '../lib/crfSuper';
 import {planProtocol,type ProtocolCandidate} from '../lib/protocolPlanner';
 import type {SuggestedField} from '../lib/advancedStudy';
 type Scan={text:string;preview:string;confidence:number};
-export default function ProtocolPdf({apply,generateLibrary}:{apply:(fields:SuggestedField[],page:number,candidate?:ProtocolCandidate,filename?:string)=>void;generateLibrary?:(forms:ProtocolCandidate[],filename:string)=>void}){
+export default function ProtocolPdf({apply,generateLibrary,onAnalysis}:{apply:(fields:SuggestedField[],page:number,candidate?:ProtocolCandidate,filename?:string)=>void;generateLibrary?:(forms:ProtocolCandidate[],filename:string)=>void;onAnalysis?:(analysis:ProtocolAnalysis|null)=>void}){
  const [pages,set]=useState<string[]>([]),[n,select]=useState(1),[text,edit]=useState(''),[busy,lock]=useState(false),[msg,status]=useState('');
  const [file,setFile]=useState<File|null>(null),[scans,setScans]=useState<Record<number,Scan>>({}),[checked,check]=useState(false);
  const [batch,setBatch]=useState<Record<number,string>>({});
  const plan=useMemo(()=>planProtocol(pages.map((p,i)=>scans[i+1]?.text??batch[i+1]??p),new Set([...Object.keys(batch),...Object.keys(scans)].map(Number))),[pages,scans,batch]);
+ const analysis=useMemo(()=>file?protocolAnalysis(pages.map((p,i)=>scans[i+1]?.text??batch[i+1]??p),file.name,new Set([...Object.keys(batch),...Object.keys(scans)].map(Number))):null,[file,pages,scans,batch]);
+ useEffect(()=>{onAnalysis?.(analysis)},[analysis,onAnalysis]);
  const active=useRef<AbortController|null>(null);
  useEffect(()=>()=>active.current?.abort(),[]);
  const scan=scans[n],source=scan?.text??batch[n]??pages[n-1]??'';
@@ -73,7 +76,7 @@ export default function ProtocolPdf({apply,generateLibrary}:{apply:(fields:Sugge
  {pages.length>0&&<>
  <div className="bg-white rounded-xl border p-4 space-y-3">
  <div className="flex flex-wrap justify-between gap-2"><h4 className="font-bold text-teal-900">Protocol analysis</h4><span>{plan.readable}/{pages.length} pages read · {plan.forms.length} candidate forms</span></div>
- <p className="text-slate-600">Check the generated forms below. Verify the suggested fields, visit schedule and source; a text match is not an approved CRF.</p>
+ <p className="text-slate-600">Check the generated forms below. Open Visit schedule and Protocol coverage to review extracted visit phrases, objectives, eligibility and endpoints. A text match is not approval.</p>
  {plan.unreadable.length>0&&<div className="bg-amber-50 border border-amber-200 p-3 rounded-lg space-y-2"><p>{plan.unreadable.length} page(s) have no readable text. English OCR can read these locally; this may take time.</p><button type="button" className="bg-teal-700 text-white rounded-lg px-3 py-2" onClick={readAll}>Read all scanned pages &amp; update suggestions</button></div>}
  {Object.keys(batch).length>0&&<p className="text-amber-800">OCR matches are unverified. Open the original PDF or use page OCR below to check source images.</p>}
  {!plan.forms.length&&<p>No supported field phrases found yet. Try OCR, optional AI or manual specifications.</p>}

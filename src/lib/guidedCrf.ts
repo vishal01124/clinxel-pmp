@@ -41,7 +41,7 @@ export function recommendedSections(b:StudyBrief):string[]{
  if(/trial|intervention|randomiz|treatment/i.test(b.design))['TREATMENT','SAFETY','FOLLOW','MEDS','OUTCOME'].forEach(x=>selected.add(x));
  if(/cohort|longitudinal|registry|prospective/i.test(b.design))['FOLLOW','OUTCOME'].forEach(x=>selected.add(x));
  const plan=planProtocol([b.objectives+' '+b.requirements]);
- const map:Record<string,string[]>={CONSENT:['SCREEN','CONSENT','ELIG'],DEMO:['DEMO'],HISTORY:['HISTORY'],VITALS:['VITALS','EXAM'],LAB:['LAB','DIAG'],TREATMENT:['TREATMENT'],MEDS:['MEDS'],SAFETY:['SAFETY'],FOLLOWUP:['FOLLOW']};
+ const map:Record<string,string[]>={CONSENT:['SCREEN','CONSENT','ELIG'],DEMO:['DEMO'],HISTORY:['HISTORY'],VITALS:['VITALS','EXAM'],LAB:['LAB','DIAG'],TREATMENT:['TREATMENT'],MEDS:['MEDS'],SAFETY:['SAFETY'],FOLLOWUP:['FOLLOW'],ONCOLOGY:['DISEASE','SCORE'],NEUROLOGY:['DISEASE','SCORE'],RESPIRATORY:['DISEASE','DIAG'],IMAGING:['DIAG']};
  for(const m of plan.forms)for(const section of map[m.code]||[])selected.add(section);
  if(b.endpoints.trim())selected.add('OUTCOME');
  return CRF_SECTIONS.filter(x=>selected.has(x.id)).map(x=>x.id);

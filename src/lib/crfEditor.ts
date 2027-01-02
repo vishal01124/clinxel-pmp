@@ -2,14 +2,14 @@ import {parseSmartFields,type SmartField} from '../../server/services/smartCrf';
 import type {SuggestedField} from './advancedStudy';
 export function appendFields(current:SuggestedField[],incoming:SuggestedField[]){
  if(current.length+incoming.length>50)throw Error('A CRF can contain up to 50 fields. Remove fields or create another form.');
- const used=new Set(current.map(f=>f.key));
- return current.concat(incoming.map(f=>{
-  const base=f.key.slice(0,35)||'field';
-  let key=f.key||base,n=2;
+ const used=new Set(current.map(f=>f.key)),renamed=new Map<string,string>();
+ const next=incoming.map(f=>{
+  const base=f.key.slice(0,35)||'field';let key=f.key||base,n=2;
   while(used.has(key))key=base+'_'+n++;
-  used.add(key);
-  return {...f,key};
- }));
+  used.add(key);renamed.set(f.key,key);return {...f,key};
+ });
+ const relink=(k:string)=>renamed.get(k)||k;
+ return current.concat(next.map(f=>({...f,...(f.visible_when?{visible_when:{...f.visible_when,field:relink(f.visible_when.field)}}:{}),...(f.compare?{compare:{...f.compare,field:relink(f.compare.field)}}:{}),...(f.height_key?{height_key:relink(f.height_key)}:{}),...(f.weight_key?{weight_key:relink(f.weight_key)}:{}),...(f.score_keys?{score_keys:f.score_keys.map(relink)}:{})})));
 }
 export function fieldProblem(fields:SuggestedField[]){
  try{parseSmartFields(fields);return ''}catch(e){return (e as Error).message}
@@ -31,6 +31,7 @@ export type PortableCrfDraft={
  format:'vilokzent-crf-draft-v1';
  code:string;visit_code:string;visit_day:string;title:string;source_ref:string;
  fields:SuggestedField[];
+ previous_code?:string;
 };
 
 // Accept only the local draft schema. Imported definitions still require human review.
@@ -46,7 +47,7 @@ export function readPortableCrfDraft(raw:string):PortableCrfDraft{
  const fields:SuggestedField[]=parseSmartFields(d.fields).map(f=>({...f,source:f.source||''}));
  const issue=fieldProblem(fields);
  if(issue)throw Error(issue);
- return {format:'vilokzent-crf-draft-v1',code:readText(d.code,50),visit_code:readText(d.visit_code,50),visit_day:readText(d.visit_day,20),title:readText(d.title,120),source_ref:readText(d.source_ref,200),fields};
+ return {format:'vilokzent-crf-draft-v1',code:readText(d.code,50),visit_code:readText(d.visit_code,50),visit_day:readText(d.visit_day,20),title:readText(d.title,120),source_ref:readText(d.source_ref,200),fields,...(d.previous_code?{previous_code:readText(d.previous_code,50)}:{})};
 }
 
 // Candidate forms are drafts, never approved protocol requirements or visit assignments.
@@ -73,7 +74,7 @@ export function crfDictionaryRows(drafts:PortableCrfDraft[]){
   const visit=(fields:SmartField[],prefix='')=>{
    for(const f of fields){
     const path=prefix+f.key;
-    rows.push({'Form code':d.code,'Form title':d.title,'Visit':d.visit_code,'Field label':f.label,'Variable':path,'Input type':f.display||f.type,'Response options':f.options?.join(' | ')||'','Unit':f.unit||'','Required':f.required?'Yes':'No','Validation':[f.min!==undefined?'Min '+f.min:'',f.max!==undefined?'Max '+f.max:'',f.integer?'Whole number':''].filter(Boolean).join('; '),'Show when':f.visible_when?prefix+f.visible_when.field+' = '+f.visible_when.equals:'Always','Calculation':f.type==='bmi'?'BMI = '+f.weight_key+' / ('+f.height_key+' / 100)^2':'','Help':f.help||'','Protocol reference':f.source||d.source_ref});
+    rows.push({'Form code':d.code,'Form title':d.title,'Visit':d.visit_code,'Section':f.section||'','Field label':f.label,'Hindi label':f.labels?.hi||'','Gujarati label':f.labels?.gu||'','Variable':path,'Input type':f.display||f.type,'Response options':f.options?.join(' | ')||'','Unit':f.unit||'','Required':f.required?'Yes':'No','Validation':[f.min!==undefined?'Min '+f.min:'',f.max!==undefined?'Max '+f.max:'',f.integer?'Whole number':'',f.compare?f.compare.operator+' '+f.compare.field:''].filter(Boolean).join('; '),'Show when':f.visible_when?prefix+f.visible_when.field+' = '+f.visible_when.equals:'Always','Calculation':f.type==='bmi'?'BMI = '+f.weight_key+' / ('+f.height_key+' / 100)^2':f.type==='bsa'?'sqrt('+f.height_key+' × '+f.weight_key+' / 3600)':f.type==='score'?(f.score_keys||[]).join(' + '):'','Formula reference':f.formula_ref||'','Help':f.help||'','Protocol reference':f.source||d.source_ref});
     if(f.columns)visit(f.columns,path+'[].');
    }
   };

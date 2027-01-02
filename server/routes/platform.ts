@@ -387,9 +387,10 @@ platformRouter.post('/studies/:id/forms',endpoint(async(a,req)=>{
  const c=code(b.code),visit=code(b.visit_code),title=txt(b.title,120),ref=txt(b.source_ref,200),smart=b.smart_version===1||isSmartDefinition(b.fields),fields=smart?definition(b.fields).map(f=>({...f,source:f.source||''})):legacyDefinition(b.fields);
  const reviewRef=txt(b.investigator_review_ref,200);if(smart)need(reviewRef,'Document investigator review before saving this CRF draft.',400);
  need(c&&visit&&title&&ref,'CRF code, visit, title and protocol reference required.',400);need(!await one('forms','study_id=? AND code=?',sid,c),'CRF code already used. New versions require protocol amendment review.',409);
+ const predecessor=b.previous_code?code(b.previous_code):'';if(b.previous_code)need(predecessor&&predecessor!==c&&await one('forms','study_id=? AND code=?',sid,predecessor),'Previous CRF version must belong to this study.',400);
  const visitDay=b.visit_day===''||b.visit_day==null?null:Number(b.visit_day);need(visitDay===null||Number.isInteger(visitDay)&&visitDay>=-3650&&visitDay<=36500,'Invalid protocol visit day.',400);
  const fid=id();await db().prepare('INSERT INTO '+S+'forms(id,study_id,code,visit_code,title,definition,source_ref,created_by,visit_day) VALUES (?,?,?,?,?,?::jsonb,?,?,?)').run(fid,sid,c,visit,title,JSON.stringify(fields),ref,a.id,visitDay);
- await log(a,sid,null,'DRAFT_CRF',fid,ref+(reviewRef?' | Investigator review reference: '+reviewRef:''));return {id:fid};
+ await log(a,sid,null,'DRAFT_CRF',fid,ref+(reviewRef?' | Investigator review reference: '+reviewRef:'')+(predecessor?' | Version copy of '+predecessor:''));return {id:fid};
 }));
 platformRouter.post('/studies/:id/forms/:form/review',endpoint(async(a,req)=>{
  const sid=String(req.params.id),b=req.body||{};await design(sid);const f=await one('forms','study_id=? AND id=? FOR UPDATE',sid,String(req.params.form));need(f,'CRF not found.',404);

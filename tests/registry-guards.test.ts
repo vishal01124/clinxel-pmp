@@ -192,3 +192,41 @@ test('smart rules are shared, conditionals hide stale values, choices validate a
  assert.throws(()=>parseSmartFields([{...fields[3],max:0}]),/Minimum exceeds/);
  const renamed=renameQuestion(fields.map(f=>({...f,source:''})),0,'event_present');assert.equal(renamed[1].visible_when?.field,'event_present');
 });
+
+import {protocolAnalysis,coverageRows,templateLibrary,versionCopy,scheduleDrafts,localProposal,syntheticSample,invalidSample,simulate} from '../src/lib/crfSuper.js';
+import {blankWord,blankLines} from '../src/lib/crfExports.js';
+test('advanced studio: source coverage, reviewed visits, reusable templates, version copy and schedule expansion',()=>{
+ const analysis=protocolAnalysis(['Primary objective: Assess age and weight. Screening visit; Day 30.','Inclusion criteria: Documented diagnosis. Primary endpoint: myocardial infarction.',''], 'test.pdf');
+ assert.ok(analysis.visits.some(v=>v.code==='DAY_30'&&v.day==='30'));
+ assert.equal(analysis.unreadable.length,1);assert.ok(analysis.evidence.some(e=>e.kind==='Endpoint'));
+ const drafts=analysis.forms.map(c=>candidateDraft(c,'test.pdf'));
+ assert.ok(coverageRows(analysis,drafts).every(r=>r.status==='Source matched'));
+ assert.ok(coverageRows(analysis,[]).every(r=>r.status==='Not mapped'));
+ assert.ok(templateLibrary().some(t=>t.id==='ONCO'));assert.ok(planProtocol(['RECIST 1.1 and ECOG performance status are documented.']).forms.some(f=>f.code==='ONCOLOGY'));assert.ok(templateLibrary().length>21);
+ const d=drafts[0],v=versionCopy(d,[d.code,d.code+'_V2']);
+ assert.equal(v.code,d.code+'_V3');assert.equal(v.source_ref,'');assert.notEqual(v.fields,d.fields);
+ const scheduled=scheduleDrafts(d,[{code:'V1',day:'0',source:''},{code:'V2',day:'30',source:''}],[d.code]);
+ assert.equal(scheduled.length,2);assert.notEqual(scheduled[0].code,scheduled[1].code);assert.equal(scheduled[1].visit_day,'30');assert.equal(d.visit_code,'');
+ const doc=blankWord(scheduled,true);assert.equal(doc[0],0x50);assert.equal(doc[1],0x4b);
+ assert.ok(blankLines(scheduled,true).some(r=>r.text.includes('[')));
+});
+test('advanced studio: cross-field comparison, safe BSA and sum, layout, labels, synthetic simulation, proposed changes',()=>{
+ const fields=parseSmartFields([
+ {key:'date1',label:'Start',type:'date',required:true,section:'Dates',width:'half',labels:{hi:'आरंभ',gu:'શરૂઆત'}},
+ {key:'date2',label:'End',type:'date',required:true,compare:{field:'date1',operator:'gte'}},
+ {key:'h',label:'Height',type:'number',required:true,unit:'cm'},
+ {key:'w',label:'Weight',type:'number',required:true,unit:'kg'},
+ {key:'bsa',label:'BSA',type:'bsa',required:true,unit:'m²',height_key:'h',weight_key:'w',formula_ref:'Approved Mosteller specification'},
+ {key:'sum',label:'Component sum',type:'score',required:true,score_keys:['h','w'],formula_ref:'Synthetic arithmetic test'},
+ ]).map(f=>({...f,source:''}));
+ const data={date1:'2000-01-01',date2:'2000-01-02',h:170,w:70,bsa:999,sum:999};
+ const cleaned=cleanSmartData(fields,data,true);assert.equal(cleaned.bsa,1.82);assert.equal(cleaned.sum,240);
+ assert.throws(()=>cleanSmartData(fields,{...data,date2:'1999-01-01'},true),/Must be at least/);
+ assert.throws(()=>parseSmartFields(fields.map(f=>f.key==='bsa'?{...f,formula_ref:''}:f)),/calculation reference/);
+ assert.equal(simulate(fields,syntheticSample(fields)).ok,true);
+ assert.equal(simulate(fields,invalidSample(fields,syntheticSample(fields))).ok,false);
+ const proposal=localProposal('Add Notes as text',fields);assert.equal(proposal.fields.length,fields.length+1);assert.equal(fields.length,6);
+ const renamed=localProposal('Rename Height to Body height',fields);assert.equal(renamed.fields[2].label,'Body height');
+ assert.equal(fields[0].labels?.hi,'आरंभ');
+ assert.throws(()=>localProposal('Remove Height',fields),/requires/);
+});

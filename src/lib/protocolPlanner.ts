@@ -22,6 +22,14 @@ const modules:Module[]=[
   [/\bconcomitant medications?\b/i,'text'],[/\bprior medications?\b/i,'text'],[/\bdischarge medications?\b/i,'text'],[/\bmedication name\b/i,'text'],[/\bmedication start date\b/i,'date'],[/\bmedication stop date\b/i,'date']]],
  ['SAFETY','Safety and clinical endpoints',[
   [/\bserious adverse events?\b/i,'text'],[/\badverse device effects?\b/i,'text'],[/\badverse events?\b/i,'text'],[/\badverse drug reactions?\b/i,'text'],[/\bdevice[- ]related events?\b/i,'text'],[/\bcardiac death\b/i,'text'],[/\ball[- ]cause death\b/i,'text'],[/\bmyocardial infarction\b/i,'text'],[/\bstent thrombosis\b/i,'text'],[/\btarget lesion revasculari[sz]ation\b/i,'text'],[/\btarget vessel revasculari[sz]ation\b/i,'text'],[/\bbleeding events?\b/i,'text'],[/\bcausality\b/i,'text'],[/\bevent onset date\b/i,'date'],[/\bevent outcome\b/i,'text']]],
+ ['ONCOLOGY','Oncology assessment',[
+  [/\btumou?r histology\b/i,'text'],[/\b(?:TNM stage|clinical stage|pathological stage)\b/i,'text'],[/\bRECIST(?:\s+v?\d\.\d)?\b/i,'text'],[/\btumou?r response\b/i,'text'],[/\btarget lesion measurement\b/i,'number'],[/\bECOG performance status\b/i,'number'],[/\bprogression[- ]free survival\b/i,'text'],[/\boverall survival\b/i,'text']]],
+ ['NEUROLOGY','Neurological assessment',[
+  [/\bneurological examination\b/i,'text'],[/\bNIH Stroke Scale\b|\bNIHSS\b/i,'number'],[/\bmodified Rankin Scale\b/i,'number'],[/\bGlasgow Coma Scale\b/i,'number'],[/\bseizure frequency\b/i,'number']]],
+ ['RESPIRATORY','Respiratory assessment',[
+  [/\bspirometry\b/i,'text'],[/\bFEV1\b/i,'number'],[/\bforced vital capacity\b|\bFVC\b/i,'number'],[/\b6[- ]minute walk distance\b/i,'number'],[/\bdyspnea score\b/i,'number']]],
+ ['IMAGING','Imaging and diagnostic assessment',[
+  [/\bmagnetic resonance imaging\b|\bMRI\b/i,'text'],[/\bcomputed tomography\b|\bCT scan\b/i,'text'],[/\bimaging assessment\b/i,'text'],[/\bimaging report\b/i,'text']]],
  ['FOLLOWUP','Visit and follow-up',[
   [/\bvisit date\b|\bcontact date\b/i,'date'],[/\bfollow[- ]up visit\b/i,'text'],[/\bvisit mode\b/i,'text'],[/\bhospital discharge date\b|\bdischarge date\b/i,'date'],[/\blost to follow[- ]up\b/i,'text'],[/\bquality of life\b/i,'text'],[/\bstudy discontinuation\b/i,'text']]]
 ];
