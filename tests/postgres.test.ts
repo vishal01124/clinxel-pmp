@@ -11,10 +11,12 @@ import { initSchema } from '../server/db/schema.js';
 import { ELIGIBILITY_CRITERIA } from '../server/services/screeningWorkflow.js';
 import { PROTOCOL_FORMS, normalizeDefinition } from '../server/services/protocolForms.js';
 import { normalizeStagingForm, requiredForms } from '../server/services/edcWorkflow.js';
+import {buildDemoSql} from '../scripts/demo-schema.mjs';
 import {buildPlatformSql} from '../scripts/platform-schema.mjs';
 import { buildEnterpriseSql } from '../scripts/enterprise-schema.mjs';
 import { buildManagementSql } from '../scripts/management-schema.mjs';
 import {demoInsights,platformInsights,percent,wilson,sum} from '../src/lib/sponsorInsights.js';
+import {demoWorkbookSheets} from '../src/lib/demoEdc.js';
 import {chartWorkbook,pmpReportSheets} from '../src/lib/operationalReport.js';
 import { buildWorkspaceScopeSql } from '../scripts/workspace-scope.mjs';
 import { seedStagingConfiguration } from '../server/db/stagingSeed.js';
@@ -193,10 +195,11 @@ test('isolated PostgreSQL schema, API reads, linked write workflows and rollback
       await pg.exec(buildManagementSql({test:true}));
       await pg.exec(buildEnterpriseSql({test:true}));
       await pg.exec(buildPlatformSql({test:true}));
+      await pg.exec(buildDemoSql({test:true}));
       scoped=true;
       edgeServer = createEdgeApp().listen(0,'127.0.0.1'); await once(edgeServer,'listening');
       const edgeBase = 'http://127.0.0.1:' + (edgeServer.address() as {port:number}).port + '/clinxel-api';
-      const health=await fetch(edgeBase+'/health');assert.equal(health.status,200);const healthBody=await health.json();assert.equal(healthBody.performanceVersion,1);assert.equal(healthBody.clinicalWorkflowVersion,14);assert.equal(healthBody.portalWorkflowVersion,3);assert.equal(healthBody.enterpriseVersion,2);assert.equal(healthBody.platformVersion,1);assert.equal(healthBody.platformWorklistVersion,1);assert.equal(healthBody.platformClinicalVersion,4);assert.equal(healthBody.platformCommercialVersion,1);
+      const health=await fetch(edgeBase+'/health');assert.equal(health.status,200);const healthBody=await health.json();assert.equal(healthBody.performanceVersion,1);assert.equal(healthBody.clinicalWorkflowVersion,14);assert.equal(healthBody.portalWorkflowVersion,3);assert.equal(healthBody.enterpriseVersion,2);assert.equal(healthBody.platformVersion,1);assert.equal(healthBody.platformWorklistVersion,1);assert.equal(healthBody.platformClinicalVersion,4);assert.equal(healthBody.platformCommercialVersion,1);assert.equal(healthBody.demoEdcVersion,1);
       assert.equal((await fetch(edgeBase+'/api/users',{headers:{'x-user-id':'USR-01'}})).status,401);
       assert.equal((await fetch(edgeBase+'/api/users',{headers:{Authorization:'Bearer other-token'}})).status,401);
       assert.equal((await fetch(edgeBase+'/api/users',{headers:{Authorization:'Bearer staging-token',Origin:'https://example.org'}})).status,403);
@@ -220,6 +223,51 @@ test('isolated PostgreSQL schema, API reads, linked write workflows and rollback
       const c2=await platform('/companies','staging',{kind:'Sponsor',code:'TEST-SPONSOR-B',name:'Synthetic sponsor B'});
       await platform('/companies/'+c1.id+'/members','staging',{...auth(sponsor,'Sponsor A'),role:'Sponsor Admin'});
       await platform('/companies/'+c2.id+'/members','staging',{...auth(finance,'Sponsor B'),role:'Sponsor Admin'});
+      // Independent no-code demo lifecycle: actual HTTP, restricted role, server validation.
+      {
+      const demoReq=async(path:string,body?:any,authToken?:string,expected=200)=>{
+        const r=await fetch(edgeBase+path,{method:body?'POST':'GET',headers:{'Content-Type':'application/json',...(authToken?{Authorization:'Bearer '+authToken+'-token'}:{})},...(body?{body:JSON.stringify(body)}:{})});
+        const b=await r.json();assert.equal(r.status,expected,path+' '+JSON.stringify(b));return b;
+      };
+      const draftDemo={title:'Fictional peer review',days:14,password:'Test-only-demo-123',syntheticOnly:true,forms:[{code:'BASELINE',title:'Baseline',visit_code:'V0',fields:[{key:'height',label:'Height',type:'number',required:true,unit:'cm',source:'Do not expose private excerpt'},{key:'weight',label:'Weight',type:'number',required:true,unit:'kg'},{key:'bmi',label:'BMI',type:'bmi',height_key:'height',weight_key:'weight',required:true},{key:'event',label:'Event',type:'select',required:true,options:['Yes','No']},{key:'detail',label:'Details',type:'text',required:true,visible_when:{field:'event',equals:'Yes'}},{key:'meds',label:'Medications',type:'repeat',required:false,columns:[{key:'name',label:'Synthetic medication',type:'text',required:true}]}]},{code:'FOLLOWUP',title:'Follow up',visit_code:'V1',fields:[{key:'contact',label:'Contact date',type:'date',required:true}]}]};
+      await demoReq('/demo-owner',undefined,undefined,401);
+      await demoReq('/demo-owner',draftDemo,'crc',403);
+      const demo=await demoReq('/demo-owner',draftDemo,'sponsor');
+      const demoPath='/demo-owner/'+demo.id;
+      assert.equal((await demoReq('/demo-owner',undefined,'finance')).projects.length,0);
+      await demoReq(demoPath,undefined,'finance',404);
+      const p={token:demo.token,password:draftDemo.password,syntheticOnly:true};
+      await demoReq('/demo/open',{token:'x'},undefined,404);
+      await demoReq('/demo/open',{token:demo.token},undefined,401);
+      await demoReq('/demo/open',{...p,password:'wrong'},undefined,401);
+      const opened=await demoReq('/demo/open',p);
+      assert.equal(opened.forms.length,2);assert.equal(opened.subject,null);assert.ok(!JSON.stringify(opened).includes('Do not expose private excerpt'));
+      const ds=await demoReq('/demo/subject',p);
+      assert.match(ds.subject.code,/^DEMO-/);
+      const own={...p,subjectToken:ds.subjectToken};
+      await demoReq('/demo/submit',{...own,form_code:'BASELINE',data:{height:170}},undefined,400);
+      const saved=await demoReq('/demo/submit',{...own,form_code:'BASELINE',data:{height:170,weight:68,bmi:999,event:'No',detail:'stale',meds:[{name:'Synthetic medication A'}],unconfigured:'discard'}});
+      assert.equal(saved.data.bmi,23.5);assert.equal(saved.data.detail,undefined);assert.equal(saved.data.unconfigured,undefined);
+      await demoReq('/demo/submit',{...own,form_code:'FOLLOWUP',data:{contact:'2027-01-02'}});
+      await demoReq('/demo/feedback',{...own,form_code:'BASELINE',field_key:'meds.name',message:'Please clarify this question.'});
+      await demoReq('/demo/feedback',{...own,form_code:'BASELINE',field_key:'not_a_field',message:'Invalid'},undefined,400);
+      const other=await demoReq('/demo/subject',p);
+      const otherOpen=await demoReq('/demo/open',{...p,subjectToken:other.subjectToken});
+      assert.equal(otherOpen.entries.length,0);
+      assert.equal((await demoReq('/demo/open',own)).entries.length,2);
+      const details=await demoReq(demoPath,undefined,'sponsor');assert.equal(details.subjects.length,2);assert.equal(details.entries.length,2);assert.equal(details.feedback.length,1);
+      assert.ok(!JSON.stringify(details).includes(ds.subjectToken)&&!JSON.stringify(details).includes(demo.token));
+      const demoSheets=demoWorkbookSheets(details);assert.ok(demoSheets.some(x=>x.name==='Peer review'));assert.equal(demoSheets.find(x=>x.name.startsWith('F1 '))?.rows[0].bmi,23.5);assert.ok(demoSheets.some(x=>x.name.startsWith('R1-')&&x.rows[0].name==='Synthetic medication A'));assert.ok(chartWorkbook(demoSheets).length>1000);
+      const newDemo=await demoReq('/demo-owner',{...draftDemo,title:'Other demo',password:''},'finance');
+      await demoReq('/demo/submit',{token:newDemo.token,subjectToken:ds.subjectToken,syntheticOnly:true,form_code:'BASELINE',data:{}},undefined,404);
+      const newLink=await demoReq(demoPath+'/rotate',{days:1,password:''},'sponsor');await demoReq('/demo/open',p,undefined,404);
+      assert.equal((await demoReq('/demo/open',{token:newLink.token,subjectToken:ds.subjectToken})).entries.length,2);
+      await demoReq(demoPath+'/reset',{confirm:'RESET'},'sponsor');assert.equal((await demoReq(demoPath,undefined,'sponsor')).subjects.length,0);
+      await demoReq(demoPath+'/revoke',{},'sponsor');await demoReq('/demo/open',{token:newLink.token},undefined,404);
+      await demoReq(demoPath+'/delete',{confirm:'DELETE'},'sponsor');await demoReq(demoPath,undefined,'sponsor',404);
+      await pg.query("UPDATE clinxel_demo.projects SET expires_at=now()-interval '1 minute' WHERE id=$1",[newDemo.id]);await demoReq('/demo/open',{token:newDemo.token},undefined,404);
+      await demoReq('/demo-owner/'+newDemo.id+'/delete',{confirm:'DELETE'},'finance');
+      }
       const cro1=await platform('/companies','sponsor',{kind:'CRO',owner_sponsor_id:c1.id,code:'CRO-A',name:'Synthetic CRO A'});
       const definition={code:'TEST-001',title:'Synthetic study',protocol_version:'1.0',protocol_reference:'Test protocol',target:10};
       assert.ok((await platform('/session?portal=owner','staging')).operator);
@@ -1002,6 +1050,7 @@ test('isolated PostgreSQL schema, API reads, linked write workflows and rollback
       await pg.exec(buildManagementSql({test:true}));
       await pg.exec(buildEnterpriseSql({test:true}));
       await pg.exec(buildPlatformSql({test:true}));
+      await pg.exec(buildDemoSql({test:true}));
       scoped=true;
 
       assert.equal((await edgeApi('/sites','dm')).length,0);

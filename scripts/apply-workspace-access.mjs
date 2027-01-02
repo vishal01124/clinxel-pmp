@@ -2,6 +2,7 @@ import pg from 'pg';
 import { readFileSync } from 'node:fs';
 import { buildWorkspaceScopeSql, SITE_TABLES } from './workspace-scope.mjs';
 import { buildEnterpriseSql } from './enterprise-schema.mjs';
+import {buildDemoSql} from './demo-schema.mjs';
 import {buildPlatformSql} from './platform-schema.mjs';
 import { buildManagementSql } from './management-schema.mjs';
 const ref='evtbgljzklntydjgwqtc';
@@ -30,6 +31,9 @@ try {
   await client.query(buildManagementSql());
   await client.query(buildEnterpriseSql());
   await client.query(buildPlatformSql());
+  await client.query(buildDemoSql());
+  const demo=await client.query("SELECT has_schema_privilege('anon','clinxel_demo','USAGE') AS anon, has_schema_privilege('authenticated','clinxel_demo','USAGE') AS browser, has_schema_privilege('clinxel_edge_runtime','clinxel_demo','USAGE') AS runtime");
+  if(demo.rows[0].anon||demo.rows[0].browser||!demo.rows[0].runtime)throw Error();
   const policies=await client.query("SELECT count(*)::int n FROM pg_policies WHERE schemaname='clinxel_pmp' AND policyname='clinxel_workspace_scope' AND permissive='RESTRICTIVE'");
   if(policies.rows[0].n!==SITE_TABLES.length) throw Error();
   const verified=await client.query("SELECT clinxel_pmp.clinxel_management_version() AS version, (SELECT count(*)::int FROM clinxel_pmp.management_records WHERE id='study-control') AS control");
