@@ -5,13 +5,13 @@ import {ROLE_LABEL,ROLE_NAV,portalForRole} from '../lib/workspace';
 import type {LucideIcon} from 'lucide-react';
 import type {NavSection,NavFilter,UserAccount} from '../types';
 const cards:Record<string,[string,NavSection][]> = {
- 'System Administrator':[['Manage site & CRO teams','access'],['Site master & EC approvals','sites'],['Study oversight & approvals','management'],['Biostatistics & reports','reports'],['Statistical Analysis Engine','analysis'],['Data Quality Center','quality'],['Demo Mode','demo']],
+ 'System Administrator':[['Manage site & CRO teams','access'],['Site master & EC approvals','sites'],['Study oversight & approvals','management'],['Protocol PDF to CRF','crfStudio'],['Biostatistics & reports','reports'],['Statistical Analysis Engine','analysis'],['Data Quality Center','quality'],['Demo Mode','demo']],
  'Clinical Research Coordinator':[['Patient registration & EDC','patients'],['Baseline EDC (V0)','baseline'],['Scheduled follow-ups','followups'],['Respond to queries','queries'],['Safety case entry','safety']],
  'Clinical Research Associate':[['Assigned site monitoring / SDV','monitoring'],['Review participant eCRFs','patients'],['Baseline EDC (V0)','baseline'],['Raise and close queries','queries']],
- 'Sponsor':[['Register CRO organizations','access'],['Study oversight & approvals','management'],['Study-level aggregate reports','reports'],['Statistical Analysis Engine','analysis'],['Data Quality Center','quality'],['Demo Mode','demo']],
+ 'Sponsor':[['Register CRO organizations','access'],['Study oversight & approvals','management'],['Protocol PDF to CRF','crfStudio'],['Study-level aggregate reports','reports'],['Statistical Analysis Engine','analysis'],['Data Quality Center','quality'],['Demo Mode','demo']],
  'Principal Investigator':[['Patient registration & EDC','patients'],['Baseline EDC (V0)','baseline'],['Scheduled follow-ups','followups'],['Respond to queries','queries'],['Safety case entry','safety']],
 };
-const icons:Partial<Record<NavSection,LucideIcon>>={access:Users,sites:Building2,management:FileSpreadsheet,reports:BarChart3,patients:Users,baseline:ClipboardCheck,followups:CalendarClock,queries:MessageSquareWarning,safety:Activity,monitoring:ClipboardCheck};
+const icons:Partial<Record<NavSection,LucideIcon>>={crfStudio:FileSpreadsheet,access:Users,sites:Building2,management:FileSpreadsheet,reports:BarChart3,patients:Users,baseline:ClipboardCheck,followups:CalendarClock,queries:MessageSquareWarning,safety:Activity,monitoring:ClipboardCheck};
 const metrics=[{label:'Active sites',key:'activeSites',Icon:Building2,color:'text-teal-700 bg-teal-50'},{label:'Enrolled subjects',key:'totalEnrolled',Icon:Users,color:'text-blue-700 bg-blue-50'},{label:'Open queries',key:'openQueries',Icon:MessageSquareWarning,color:'text-amber-700 bg-amber-50'},{label:'Overdue queries',key:'overdueQueries',Icon:CalendarClock,color:'text-indigo-700 bg-indigo-50'}];
 const format=(v:unknown)=>Number.isFinite(Number(v))&&v!==null&&v!==undefined?Number(v).toLocaleString('en-IN'):'—';
 export function WorkspaceDashboard({user,onNavigate}:{user:UserAccount;onNavigate:(s:NavSection,filter?:NavFilter)=>void}){

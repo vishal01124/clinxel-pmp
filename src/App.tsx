@@ -4,6 +4,7 @@ import { NavFilter, NavSection, UserAccount } from './types';
 import { ROLE_NAV } from './lib/workspace';
 import { Layout } from './components/Layout';
 import { WorkspaceDashboard } from './pages/WorkspaceDashboard';
+const ProtocolDraft=lazy(()=>import('./pages/ProtocolDraft'));
 const ManagementPage=lazy(()=>import('./pages/ManagementPage').then(m=>({default:m.ManagementPage})));
 const SponsorCroDirectory=lazy(()=>import('./pages/SponsorCroDirectory'));
 const AccessDirectoryPage=lazy(()=>import('./pages/AccessDirectoryPage').then(m=>({default:m.AccessDirectoryPage})));
@@ -84,6 +85,7 @@ export function App({onSignOut,onChangePassword,initialSession}: {onSignOut?: ()
         {section === 'deviations' && <DeviationsPage />}
         {section === 'documents' && <DocumentsPage />}
         {section === 'locks' && <LocksPage />}
+        {['Sponsor','System Administrator'].includes(role)&&section==='crfStudio'&&<div className="space-y-4"><div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-white p-4"><div><h2 className="font-bold text-lg">CRF Studio</h2><p className="text-sm text-slate-600">Create a protocol-based CRF draft for a new study.</p></div><a className="rounded-lg border px-4 py-2 text-sm font-semibold text-teal-800" href="?workspace=platform" target="_blank" rel="noopener noreferrer">Open multi-study platform</a></div><ProtocolDraft saveUnavailable="The existing PMP-001 study uses its approved fixed CRFs. Draft design and export are available here."/></div>}
         {['Sponsor','System Administrator'].includes(role)&&section==='analysis'&&<SponsorInsights mode='analysis'/>}
         {['Sponsor','System Administrator'].includes(role)&&section==='quality'&&<SponsorInsights mode='quality'/>}
         {['Sponsor','System Administrator'].includes(role)&&section==='demo'&&<SponsorInsights mode='demo'/>}

@@ -102,3 +102,27 @@ test('CRF editor supports empty restart, append, unique keys and limit',()=>{
  assert.ok(fieldProblem([{...f,type:'select',options:['Yes',' Yes']}]));
  assert.throws(()=>appendFields(Array(50).fill(f),[f]));
 });
+
+import {crfDraftAccess,readPortableCrfDraft} from '../src/lib/crfEditor.js';
+import {ROLE_NAV} from '../src/lib/workspace.js';
+import {createElement} from 'react';
+import {renderToStaticMarkup} from 'react-dom/server';
+import ProtocolPdf from '../src/pages/ProtocolPdf.js';
+test('PDF to CRF can be discovered from legacy sponsor and all sponsor study statuses',()=>{
+ assert.ok(ROLE_NAV.Sponsor.includes('crfStudio'));
+ assert.ok(ROLE_NAV['System Administrator'].includes('crfStudio'));
+ assert.ok(!ROLE_NAV['Clinical Research Coordinator'].includes('crfStudio'));
+ assert.deepEqual(crfDraftAccess('Draft',true,true,[]),{visible:true,canSave:true});
+ for(const status of ['Active','Locked','Closed'])assert.deepEqual(crfDraftAccess(status,true,true,[]),{visible:true,canSave:false});
+ assert.deepEqual(crfDraftAccess('Draft',true,false,[]),{visible:true,canSave:false});
+ assert.deepEqual(crfDraftAccess('Draft',false,false,['DM']),{visible:true,canSave:true});
+ assert.deepEqual(crfDraftAccess('Draft',false,false,['CRC']),{visible:false,canSave:false});
+ assert.match(renderToStaticMarkup(createElement(ProtocolPdf,{apply:()=>{}})),/Upload protocol PDF/);
+});
+test('exported CRF draft round trip preserves source evidence and rejects invalid definitions',()=>{
+ const d={format:'vilokzent-crf-draft-v1',code:'TEST',visit_code:'V1',visit_day:'0',title:'Synthetic history',source_ref:'Protocol v1 page 2',fields:[{key:'field',label:'Medication',type:'text',required:false,source:'Page 2 · Medication'}]};
+ assert.deepEqual(readPortableCrfDraft(JSON.stringify(d)),d);
+ assert.throws(()=>readPortableCrfDraft(JSON.stringify({...d,fields:[...d.fields,...d.fields]})));
+ assert.throws(()=>readPortableCrfDraft(JSON.stringify({...d,fields:[{...d.fields[0],type:'repeat'}]})));
+ assert.throws(()=>readPortableCrfDraft(JSON.stringify({...d,format:'other'})));
+});

@@ -30,6 +30,7 @@ export type NavSection =
   | 'deviations'
   | 'documents'
   | 'locks'
+  | 'crfStudio'
   | 'analysis'
   | 'quality'
   | 'demo'

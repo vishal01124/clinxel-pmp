@@ -24,3 +24,32 @@ export function fieldProblem(fields:SuggestedField[]){
  }
  return fields.length?'':'Add a field to start.';
 }
+
+export function crfDraftAccess(studyStatus:string, sponsor:boolean, admin:boolean, roles:string[]){
+ const designer=admin||roles.some(r=>r==='DM'||r==='PM');
+ return {visible:sponsor||designer,canSave:designer&&studyStatus==='Draft'};
+}
+
+export type PortableCrfDraft={
+ format:'vilokzent-crf-draft-v1';
+ code:string;visit_code:string;visit_day:string;title:string;source_ref:string;
+ fields:SuggestedField[];
+};
+
+// Accept only the local draft schema. Imported definitions still require human review.
+export function readPortableCrfDraft(raw:string):PortableCrfDraft{
+ if(raw.length>500000)throw Error('Choose a CRF draft JSON under 500 KB.');
+ const d=JSON.parse(raw);
+ if(d?.format!=='vilokzent-crf-draft-v1'||!Array.isArray(d.fields)||d.fields.length<1||d.fields.length>50)throw Error('Choose a VILOKZENT CRF draft JSON with 1–50 fields.');
+ function readText(v:unknown,max:number){
+  if(typeof v!=='string'||v.length>max)throw Error('Invalid draft text or field length.');
+  return v;
+ }
+ const fields:SuggestedField[]=d.fields.map((f:any)=>{
+  if(!f||!['text','number','date','select'].includes(f.type)||typeof f.required!=='boolean')throw Error('Invalid CRF field definition.');
+  return {key:readText(f.key,40),label:readText(f.label,120),type:f.type,required:f.required,source:readText(f.source,4000),...(f.type==='select'?{options:Array.isArray(f.options)?f.options.map((o:unknown)=>readText(o,100)):[]}: {})};
+ });
+ const issue=fieldProblem(fields);
+ if(issue)throw Error(issue);
+ return {format:'vilokzent-crf-draft-v1',code:readText(d.code,50),visit_code:readText(d.visit_code,50),visit_day:readText(d.visit_day,20),title:readText(d.title,120),source_ref:readText(d.source_ref,200),fields};
+}
