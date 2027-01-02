@@ -1,3 +1,4 @@
+import {MonitoringDraft,CapaDraft,LockReview} from '../components/Quality32';
 import {downloadChartWorkbook,pmpReportSheets} from '../lib/operationalReport';
 import React, { useEffect, useState } from 'react';
 import { CheckCircle2, Lock, Download, ShieldCheck, AlertTriangle, FileSignature } from 'lucide-react';
@@ -101,6 +102,7 @@ export const MonitoringPage: React.FC<{canVerify?:boolean;canSign?:boolean;initi
         <h2 className="text-lg font-bold text-navy-900">CRA Monitoring, Source Data Verification (SDV) & PI Signatures</h2>
         <p className="text-xs text-slate-500">Completed visits require CRA SDV verification and Principal Investigator electronic signature.</p>
       </div>
+      <MonitoringDraft visits={data.pendingSdv}/>
       {msg && <div className="p-3 bg-teal-50 border border-teal-200 text-teal-800 rounded-lg text-xs">{msg}</div>}
 
       <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-x-auto">
@@ -165,7 +167,7 @@ export const DeviationsPage: React.FC = () => {
                 <td className="px-4 py-3 font-mono font-bold">{r.id}</td>
                 <td className="px-4 py-3">{r.site_code} • {r.participant_id || 'Site-level'}</td>
                 <td className="px-4 py-3"><div className="font-semibold">{r.category}</div><div className="text-slate-500">{r.protocol_section}</div></td>
-                <td className="px-4 py-3"><div>{r.description}</div><div className="text-[11px] text-teal-700 mt-0.5">CAPA: {r.preventive_action || 'Pending'}</div></td>
+                <td className="px-4 py-3"><div>{r.description}</div><div className="text-[11px] text-teal-700 mt-0.5">CAPA: {r.preventive_action || 'Pending'}</div><CapaDraft row={r}/></td>
                 <td className="px-4 py-3"><span className="px-2 py-0.5 rounded-full bg-amber-50 text-amber-700 font-semibold">{r.status}</span></td>
               </tr>
             ))}
@@ -240,6 +242,7 @@ export const LocksPage: React.FC = () => {
   return (
     <div className="space-y-5">
       <h2 className="text-lg font-bold text-navy-900">Database Freeze & Lock Readiness</h2>
+      <LockReview key={JSON.stringify(data.readiness)} counts={data.readiness}/>
       <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 text-xs">
         {Object.entries(data.readiness).map(([k, v]) => (
           <div key={k} className="bg-white rounded-xl border border-slate-200 p-3.5 shadow-sm">
@@ -458,3 +461,4 @@ export const Phase0Page: React.FC = () => {
     </div>
   );
 };
+

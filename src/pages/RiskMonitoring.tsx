@@ -1,3 +1,4 @@
+import {RiskDraft} from '../components/Quality32';
 import React,{useState} from 'react';
 import {riskRows} from '../lib/advancedStudy';
 import {downloadChartWorkbook} from '../lib/operationalReport';
@@ -10,5 +11,7 @@ export default function RiskMonitoring({data}:{data:Insight}){
  <div className="flex flex-wrap gap-4 text-sm"><label>Query backlog threshold <input className="border rounded p-2 w-20 ml-2" type="number" min={1} max={1000} value={query} onChange={e=>setQuery(Math.max(1,Math.min(1000,+e.target.value||1)))}/></label><label>Pending SDV threshold (%) <input className="border rounded p-2 w-20 ml-2" type="number" min={1} max={100} value={sdv} onChange={e=>setSdv(Math.max(1,Math.min(100,+e.target.value||1)))}/></label></div>
  <div className="grid grid-cols-2 md:grid-cols-4 gap-2">{['High','Medium','Low','Insufficient data'].map(level=><div key={level} className="rounded-xl bg-slate-50 p-4"><p className="text-xs text-slate-500">{level}</p><b className="text-2xl">{rows.filter(r=>r.level===level).length}</b></div>)}</div>
  <div className="overflow-auto"><table className="text-sm w-full text-left"><thead className="bg-slate-50"><tr>{['Site','Risk','Score / 100','Pending SDV','Drivers'].map(x=><th key={x} className="p-3">{x}</th>)}</tr></thead><tbody>{rows.map(r=><tr key={r.site} className="border-b"><td className="p-3 font-semibold">{r.site}</td><td className={'p-3 font-semibold '+(r.level==='High'?'text-rose-700':r.level==='Medium'?'text-amber-700':'text-slate-700')}>{r.level}</td><td className="p-3">{r.score}<div className="w-20 bg-slate-100 h-1.5 rounded"><div className="bg-teal-600 h-1.5 rounded" style={{width:r.score+'%'}}/></div></td><td className="p-3">{r.sdv===null?'Unavailable':r.sdv.toFixed(1)+'%'}</td><td className="p-3">{r.reasons.join(' · ')||'No indicator triggered'}</td></tr>)}</tbody></table>{!rows.length&&<p className="p-4 text-slate-500">No site records.</p>}</div>
+ <RiskDraft key={data.study} rows={rows}/>
  <p className="text-xs text-slate-600">Weights: backlog 35, overdue query 35, pending SDV 20, overdue visit 10 when available. High ≥60; Medium ≥25. Missing indicators are not evidence of low risk; no score replaces protocol-specific monitoring plan. Thresholds apply to this session only.</p></section>
 }
+
