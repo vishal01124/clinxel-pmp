@@ -49,6 +49,7 @@ const NAV_GROUPS: Array<{
       { id: 'management', title: 'Study Operations', icon: FileSpreadsheet },
       { id: 'access', title: 'Team & Access', icon: ShieldCheck },
       { id: 'crfStudio', title: 'CRF Studio', icon: FileSpreadsheet },
+      { id: 'intelligent', title: 'AI & OCR', icon: FileSpreadsheet },
       { id: 'sites', title: 'Site Master & EC', icon: Building2 },
     ],
   },

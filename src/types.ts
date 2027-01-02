@@ -31,6 +31,7 @@ export type NavSection =
   | 'documents'
   | 'locks'
   | 'crfStudio'
+  | 'intelligent'
   | 'analysis'
   | 'quality'
   | 'demo'
