@@ -256,7 +256,10 @@ export function buildPlatformSql({test=false}={}){
    SELECT count(v)::int,jsonb_build_object('mean',round(avg(v),2),'sd',round(stddev_samp(v),2),
       'median',round((percentile_cont(0.5) WITHIN GROUP (ORDER BY v))::numeric,2),
       'q1',round((percentile_cont(0.25) WITHIN GROUP (ORDER BY v))::numeric,2),
-      'q3',round((percentile_cont(0.75) WITHIN GROUP (ORDER BY v))::numeric,2)) INTO valid_n,result FROM observed;
+      'q3',round((percentile_cont(0.75) WITHIN GROUP (ORDER BY v))::numeric,2),
+      'variance',var_samp(v),'se',stddev_samp(v)/sqrt(NULLIF(count(v),0)::numeric),
+      'min',min(v),'max',max(v),'range',max(v)-min(v),
+      'iqr',(percentile_cont(0.75) WITHIN GROUP (ORDER BY v))-(percentile_cont(0.25) WITHIN GROUP (ORDER BY v))) INTO valid_n,result FROM observed;
   ELSE
    WITH observed AS (
     SELECT e.data->>m.field_key AS v FROM ${s}.entries e JOIN ${s}.subjects p ON p.study_id=e.study_id AND p.site_id=e.site_id AND p.id=e.subject_id
@@ -272,6 +275,61 @@ export function buildPlatformSql({test=false}={}){
  END $$;
  REVOKE ALL ON FUNCTION ${s}.analysis_result(text,text) FROM PUBLIC${test?'':', anon, authenticated'};
  GRANT EXECUTE ON FUNCTION ${s}.analysis_result(text,text) TO ${r};
+ `;
+ // Synthetic-only export: immutable first fixture revisions, no operational entries or user-entered text.
+ sql+=`
+ CREATE OR REPLACE FUNCTION ${s}.demo_snapshot(p_study text) RETURNS jsonb
+ LANGUAGE sql STABLE SECURITY DEFINER SET search_path TO pg_catalog AS $$
+ WITH eligible AS (
+ SELECT st.id,st.code FROM ${s}.studies st JOIN ${s}.companies co ON co.id=st.sponsor_id
+ JOIN ${s}.company_users cu ON cu.company_id=co.id
+ WHERE st.id=p_study AND co.id='673f9ee4-274f-413e-9060-65ed0d041486' AND co.code='VZDEMO01'
+ AND st.created_by='VZ-DEMO-FIXTURE-2027' AND st.code IN ('VZ-DEMO-CARDIO','VZ-DEMO-DIAB','VZ-DEMO-ONC','VZ-DEMO-RESP','VZ-DEMO-NEURO')
+ AND cu.user_id=current_setting('clinxel.actor_id',true) AND cu.active AND cu.role='Sponsor Admin'
+ ), data AS (
+ SELECT p.id AS participant, si.code AS site, f.code AS form, f.visit_code AS visit,
+ f.version, v.status, e.verified AND e.revision=1 AS verified,
+ COALESCE((SELECT jsonb_object_agg(d.value->>'key',CASE WHEN d.value->>'type' IN ('number','bmi')
+ AND jsonb_typeof(v.data->(d.value->>'key'))='number' THEN v.data->(d.value->>'key')
+ WHEN d.value->>'type'='select' AND jsonb_typeof(v.data->(d.value->>'key'))='string'
+ AND d.value->'options' @> jsonb_build_array(v.data->(d.value->>'key')) THEN v.data->(d.value->>'key') ELSE 'null'::jsonb END)
+ FROM jsonb_array_elements(f.definition) d(value) WHERE d.value->>'type' IN ('number','bmi','select')), '{}'::jsonb) AS fields
+ FROM eligible st JOIN ${s}.subjects p ON p.study_id=st.id AND p.created_by='VZ-DEMO-FIXTURE-2027'
+ JOIN ${s}.sites si ON si.id=p.site_id AND si.study_id=st.id
+ JOIN ${s}.entries e ON e.study_id=st.id AND e.subject_id=p.id AND e.site_id=p.site_id AND e.created_by='VZ-DEMO-FIXTURE-2027'
+ JOIN ${s}.entry_versions v ON v.entry_id=e.id AND v.study_id=e.study_id AND v.site_id=e.site_id AND v.revision=1 AND v.actor_id='VZ-DEMO-FIXTURE-2027'
+ JOIN ${s}.forms f ON f.id=e.form_id AND f.study_id=st.id AND f.created_by='VZ-DEMO-FIXTURE-2027' AND f.version=1
+ )
+ SELECT CASE WHEN EXISTS(SELECT 1 FROM eligible) THEN jsonb_build_object(
+ 'study',(SELECT code FROM eligible),'dataset','VZ-DEMO-FIXTURE-2027 / immutable revision 1',
+ 'asOf',now(),'rows',COALESCE((SELECT jsonb_agg(to_jsonb(data) ORDER BY form,site,participant) FROM data),'[]'::jsonb)) END
+ $$;
+ REVOKE ALL ON FUNCTION ${s}.demo_snapshot(text) FROM PUBLIC${test?'':', anon, authenticated'};
+ GRANT EXECUTE ON FUNCTION ${s}.demo_snapshot(text) TO ${r};
+ `;
+ // Query age uses the actual opening audit event, never the last-update timestamp.
+ // Role and expiry checks are inside the security-definer function; no query text or identifiers returned.
+ sql+=`
+ CREATE INDEX IF NOT EXISTS platform_query_open_event ON ${s}.audit(study_id,site_id,entity_id,created_at) WHERE action='RAISE_QUERY';
+ CREATE OR REPLACE FUNCTION ${s}.query_ageing(p_study text) RETURNS jsonb
+ LANGUAGE sql STABLE SECURITY DEFINER SET search_path TO pg_catalog AS $$
+ WITH permitted AS (
+ SELECT si.id FROM ${s}.sites si JOIN ${s}.studies st ON st.id=si.study_id
+ WHERE st.id=p_study AND (
+ EXISTS(SELECT 1 FROM ${s}.company_users cu WHERE cu.company_id=st.sponsor_id AND cu.user_id=current_setting('clinxel.actor_id',true) AND cu.active)
+ OR EXISTS(SELECT 1 FROM ${s}.study_users u WHERE u.study_id=p_study AND u.site_id=si.id AND u.user_id=current_setting('clinxel.actor_id',true) AND u.active AND u.valid_to>=CURRENT_DATE AND u.role IN ('CRC','PI','CRA','PM','DM','QA','Medical Monitor'))
+ )), dates AS (
+ SELECT (CURRENT_DATE-(SELECT min(a.created_at)::date FROM ${s}.audit a WHERE a.study_id=q.study_id AND a.site_id=q.site_id AND a.entity_id=q.id AND a.action='RAISE_QUERY')) AS age
+ FROM ${s}.queries q JOIN permitted p ON p.id=q.site_id WHERE q.study_id=p_study AND q.status<>'Closed'
+ ) SELECT CASE WHEN EXISTS(SELECT 1 FROM permitted) THEN jsonb_build_object(
+ 'total',count(*),'under7',count(*) FILTER(WHERE age BETWEEN 0 AND 6),
+ 'days7to14',count(*) FILTER(WHERE age BETWEEN 7 AND 14),
+ 'days15to29',count(*) FILTER(WHERE age BETWEEN 15 AND 29),
+ 'days30plus',count(*) FILTER(WHERE age>=30),
+ 'unknown',count(*) FILTER(WHERE age IS NULL OR age<0)) END FROM dates
+ $$;
+ REVOKE ALL ON FUNCTION ${s}.query_ageing(text) FROM PUBLIC${test?'':', anon, authenticated'};
+ GRANT EXECUTE ON FUNCTION ${s}.query_ageing(text) TO ${r};
  `;
  return sql;
 }

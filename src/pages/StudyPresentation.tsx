@@ -106,6 +106,7 @@ export default function StudyPresentation({
         : demoRoles.find((r) => roleLabel.split(' · ').includes(r)) || 'CRC',
     ),
     [tab, show] = useState<DemoModule>('Overview'),
+    [tour, setTour] = useState<number|null>(null),
     [filter, search] = useState(''),
     [lab, setLab] = useState<'epro' | 'stats' | 'ocr' | ''>(''),
     [site, setSite] = useState('All'),
@@ -139,6 +140,8 @@ export default function StudyPresentation({
     search('');
     msg('');
   }
+  const tourRoles:Partial<Record<DemoModule,DemoRole>>={'Overview':'Sponsor','Patients & EDC':'CRC','Follow-ups':'CRC','Queries':'DM','Monitoring & SDV':'CRA','Safety':'Medical Monitor','Deviations & CAPA':'QA','Regulatory & EC':'PM','Training':'QA','Milestones & tasks':'PM','eTMF & devices':'QA','CRF & validation':'DM','Finance':'Finance','Analysis & ePRO':'Sponsor','Randomization & supply':'PI','Audit':'Auditor'};
+  function tourStep(n:number){if(n<0||n>=demoModules.length){setTour(null);return}const module=demoModules[n];setTour(n);select(tourRoles[module]||'CRC');setSite('All');go(module)}
   function step(id: string, label: string) {
     return (
       <button
@@ -224,6 +227,7 @@ export default function StudyPresentation({
               value={role}
               onChange={(e) => {
                 const r = e.target.value as DemoRole;
+                setTour(null);
                 select(r);
                 go(roleHome[r] || 'Overview');
               }}
@@ -257,13 +261,16 @@ export default function StudyPresentation({
             </button>
           )}
         </div>
+        <div className="rounded-xl border border-blue-200 bg-blue-50 p-3 flex flex-wrap items-center justify-between gap-3">
+          {tour===null?<><div><strong>Guided product tour</strong><p className="text-xs text-slate-600">Step through each synthetic module with its presentation role. No automatic writes.</p></div><button className={primary} onClick={()=>tourStep(0)}>Start tour</button></>:<><div><p className="text-xs text-slate-600">Step {tour+1} of {demoModules.length} · illustrative role {role}</p><strong>{demoModules[tour]}</strong></div><div className="flex gap-2"><button className={btn} disabled={tour===0} onClick={()=>tourStep(tour-1)}>Previous</button><button className={primary} onClick={()=>tourStep(tour+1)}>{tour===demoModules.length-1?'Finish':'Next module'}</button><button className={btn} onClick={()=>setTour(null)}>Exit</button></div></>}
+        </div>
         <nav aria-label="Presentation modules" className="flex flex-wrap gap-2">
           {demoModules.map((m) => (
             <button
               key={m}
               aria-current={tab === m ? 'page' : undefined}
               className={tab === m ? primary : btn}
-              onClick={() => go(m)}
+              onClick={() => {setTour(null);go(m)}}
             >
               {m}
             </button>

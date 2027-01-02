@@ -18,5 +18,5 @@ jobs:
       - run: npm ci
       - run: npx tsc --noEmit
       - run: npm run build
-      - run: node --import tsx --test tests/remember-login.test.ts tests/registry-guards.test.ts tests/startupReview.test.ts tests/visitReview.test.ts tests/quality32.test.ts tests/documentExpiry.test.ts tests/documentVersions.test.ts tests/finance34.test.ts tests/bank-reconciliation.test.ts tests/workbench35.test.ts tests/demo-cohort.test.ts tests/epro36.test.ts
+      - run: node --import tsx --test tests/remember-login.test.ts tests/registry-guards.test.ts tests/startupReview.test.ts tests/visitReview.test.ts tests/quality32.test.ts tests/documentExpiry.test.ts tests/documentVersions.test.ts tests/finance34.test.ts tests/bank-reconciliation.test.ts tests/workbench35.test.ts tests/demo-cohort.test.ts tests/epro36.test.ts tests/research40.test.ts tests/platform40-sql.test.ts
       - run: npm run test:postgres

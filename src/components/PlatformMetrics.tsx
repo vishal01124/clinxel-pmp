@@ -1,3 +1,4 @@
+import Operational40 from './Operational40';
 import React, { useEffect, useState } from 'react';
 import StudyDashboardCharts from './StudyDashboardCharts';
 import {
@@ -308,6 +309,7 @@ function Cards({
           Follow-up counts unavailable. Refresh to retry.
         </p>
       )}
+      <Operational40 key={data.study.id} study={data} go={go}/>
       {detail && (
         <section className="bg-white border rounded-xl p-4 space-y-3 text-sm">
           <div className="flex justify-between">

@@ -241,6 +241,15 @@ platformRouter.post('/studies/:id/cros',endpoint(async(a,req)=>{
  need(row?.result,'Approved analysis mapping not found.',404);
  return {asOf:new Date().toISOString(),...row.result as Record<string,unknown>};
  }));
+// This endpoint exists ONLY for the original synthetic fixture cohort.
+platformRouter.post('/studies/:id/demo-snapshot',endpoint(async(a,req)=>{
+ const sid=String(req.params.id);await study(sid);need(await admin(sid)&&await can('sponsor_view',sid));
+ need(req.body?.confirm===true,'Confirm synthetic-only snapshot.',400);
+ const row=await db().prepare('SELECT '+S+'demo_snapshot(?) AS result').get(sid);
+ need(row?.result,'Synthetic fixture export is unavailable for this study.',404);
+ await log(a,sid,null,'DEMO_SNAPSHOT_EXPORTED',sid,'Immutable synthetic fixture revision 1; typed CRF values only');
+ return row.result;
+}));
 platformRouter.get('/studies/:id',endpoint(async(a,req)=>{
  const sid=String(req.params.id),st=await study(sid);
  const brand=await branding(String(st.sponsor_id)),subscription=await settings(String(st.sponsor_id));
@@ -248,6 +257,7 @@ platformRouter.get('/studies/:id',endpoint(async(a,req)=>{
  const sites=await all('sites','study_id=?',[sid],'code'),forms=await all('forms','study_id=?',[sid],'code,version DESC');
  const stats=await db().prepare('SELECT count(*)::int AS screened,count(*) FILTER(WHERE status IN (\'Enrolled\',\'Completed\',\'Withdrawn\'))::int AS enrolled,COALESCE(sum(submitted_count),0)::int AS submitted,COALESCE(sum(verified_count),0)::int AS verified,COALESCE(sum(sdv_count),0)::int AS sdv,COALESCE(sum(open_queries),0)::int AS queries FROM '+S+'subjects WHERE study_id=?').get(sid);
  const siteStats=await db().prepare(`SELECT site_id,count(*)::int AS screened,count(*) FILTER(WHERE status IN ('Enrolled','Completed','Withdrawn'))::int AS enrolled,COALESCE(sum(submitted_count),0)::int AS submitted,COALESCE(sum(verified_count),0)::int AS verified,COALESCE(sum(sdv_count),0)::int AS sdv,COALESCE(sum(open_queries),0)::int AS queries FROM ${S}subjects WHERE study_id=? GROUP BY site_id`).all(sid);
+ const queryAgeing=(await db().prepare('SELECT '+S+'query_ageing(?) AS result').get(sid))?.result??null;
  const operationsStats=await db().prepare(`SELECT count(*) FILTER(WHERE status<>'Approved' AND due_date<CURRENT_DATE)::int AS overdue,count(*) FILTER(WHERE status='Submitted')::int AS awaiting_review,count(*) FILTER(WHERE kind='etmf' AND status='Approved')::int AS documents FROM ${S}operations WHERE study_id=?`).get(sid);
  const overdue=await db().prepare(`SELECT site_id,count(*) FILTER(WHERE status<>'Closed' AND due_date<CURRENT_DATE)::int AS overdue,count(*) FILTER(WHERE status<>'Closed')::int AS scheduled FROM ${S}query_deadlines WHERE study_id=? GROUP BY site_id`).all(sid);
  const trend=await db().prepare(`SELECT to_char(date_trunc('month',enrolled_at AT TIME ZONE 'UTC'),'YYYY-MM') AS month,count(*)::int AS enrolled FROM ${S}subjects WHERE study_id=? AND enrolled_at IS NOT NULL AND status IN ('Enrolled','Completed','Withdrawn') GROUP BY 1 ORDER BY 1`).all(sid);
@@ -265,12 +275,12 @@ platformRouter.get('/studies/:id',endpoint(async(a,req)=>{
  const availableCros=sponsor?await all('companies',"kind='CRO' AND owner_sponsor_id=?",[st.sponsor_id],'name'):[];
  const croLinks=sponsor?await all('study_cros','study_id=?',[sid]):[];
  const studyCros=availableCros.filter(c=>croLinks.some(link=>link.cro_id===c.id));
- if(req.query.view==='overview')return {study:st,branding:brand,subscription,isAdmin,sponsor,grants,sites,forms,members,availableCros,studyCros,stats,siteStats,operationsStats,overdue,trend,breakdown,finance};
+ if(req.query.view==='overview')return {study:st,branding:brand,subscription,isAdmin,sponsor,grants,sites,forms,members,availableCros,studyCros,stats,siteStats,operationsStats,overdue,trend,breakdown,finance,queryAgeing};
  const operations=await db().prepare('SELECT id,study_id,site_id,title,kind,reference,details,due_date,status,revision,amount,currency,paid_at,paid_amount,payment_reference,file_name,file_hash,created_by,updated_at FROM '+S+'operations WHERE study_id=? ORDER BY updated_at DESC LIMIT 500').all(sid);
  const subjects=sponsor?[]:await db().prepare('SELECT id,study_id,site_id,code,status,submitted_count,verified_count,open_queries,created_at FROM '+S+'subjects WHERE study_id=? ORDER BY created_at DESC LIMIT 500').all(sid);
  const entries=sponsor?[]:await db().prepare('SELECT id,study_id,site_id,subject_id,form_id,revision,status,verified,updated_at FROM '+S+'entries WHERE study_id=? ORDER BY updated_at DESC LIMIT 1000').all(sid);
  const queries=sponsor?[]:await all('queries','study_id=?',[sid],'updated_at DESC');
- return {study:st,branding:brand,subscription,isAdmin,sponsor,grants,sites,forms,subjects,entries,queries,operations,members,availableCros,studyCros,stats,siteStats,operationsStats,overdue,trend,breakdown,finance,audit:await db().prepare('SELECT '+auditProjection(sponsor)+' FROM '+S+'audit WHERE study_id=? ORDER BY created_at DESC,id LIMIT 100').all(sid)};
+ return {study:st,branding:brand,subscription,isAdmin,sponsor,grants,sites,forms,subjects,entries,queries,operations,members,availableCros,studyCros,stats,siteStats,operationsStats,overdue,trend,breakdown,finance,queryAgeing,audit:await db().prepare('SELECT '+auditProjection(sponsor)+' FROM '+S+'audit WHERE study_id=? ORDER BY created_at DESC,id LIMIT 100').all(sid)};
 }));
 
 const subjectCols='id,study_id,site_id,code,status,submitted_count,verified_count,open_queries,created_at,enrolled_at';

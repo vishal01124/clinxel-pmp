@@ -39,6 +39,7 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: npm run test:postgres
+      - run: node --import tsx --test tests/research40.test.ts tests/platform40-sql.test.ts
       - name: Bundle existing API for Supabase Edge
         run: |
           npx --no-install esbuild server/edge.ts --bundle --platform=node --format=esm --packages=external --define:process.env.PMP_MODE='"edge-staging"' --outfile=supabase/functions/clinxel-api/backend.mjs

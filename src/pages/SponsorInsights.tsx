@@ -1,4 +1,5 @@
 import Research37 from "./Research37";
+import Analysis40 from "./Analysis40";
 import React,{useEffect,useState} from 'react';
 import {Activity,BarChart3,CheckCircle2,Download,FlaskConical,RefreshCw,ShieldCheck,AlertTriangle} from 'lucide-react';
 import {AreaChart,Area,BarChart,Bar,XAxis,YAxis,CartesianGrid,Tooltip,Legend,ResponsiveContainer} from 'recharts';
@@ -45,7 +46,7 @@ export default function SponsorInsights({mode,study}:{mode:Mode;study?:Row}){
  if(study&&!study.sponsor)return null;
  return <div className="space-y-5">
   <header className="flex flex-wrap items-center justify-between gap-3"><div><h2 className="text-2xl font-bold tracking-tight text-slate-900 flex items-center gap-2">{mode==='demo'?<FlaskConical className="text-teal-700"/>:mode==='analysis'?<BarChart3 className="text-teal-700"/>:<ShieldCheck className="text-teal-700"/>}{title[mode]}</h2><p className="text-sm text-slate-500 mt-1">{data?.study||'Sponsor study oversight'} · {mode==='demo'?'Synthetic sandbox':'Authorized aggregate staging data'}</p></div><div className="flex gap-2">{!study&&mode!=='demo'&&<button className={btn} onClick={()=>setRefresh(x=>x+1)} disabled={loading}><RefreshCw size={16}/> Refresh</button>}<button className={btn} onClick={download} disabled={!data||loading&&mode!=='demo'}><Download size={16}/> Excel with charts</button></div></header>
-  {mode==="analysis"&&<Research37/>}
+
   {mode==='demo'?<section className="rounded-xl bg-violet-50 border border-violet-200 p-4"><div className="font-bold text-violet-900 flex gap-2 items-center"><FlaskConical size={18}/> DEMO · FICTIONAL DATA ONLY</div><p className="text-sm text-violet-800 mt-1">Explore sponsor reporting without creating or changing study records. All numbers and sites are synthetic.</p><div className="flex flex-wrap gap-2 mt-3"><label className="text-sm flex items-center gap-2">Scenario<select className="border rounded-lg p-2 bg-white" value={backlog?'backlog':'normal'} onChange={e=>setBacklog(e.target.value==='backlog')}><option value="normal">Routine monitoring</option><option value="backlog">Data quality backlog</option></select></label>{(['analysis','quality'] as const).map(m=><button key={m} className={btn+(demoTab===m?' !bg-violet-700 text-white':'')} onClick={()=>setDemoTab(m)}>{title[m]}</button>)}</div></section>:<div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900 flex gap-2"><AlertTriangle size={17} className="shrink-0"/> Descriptive, non-validated staging report. Not a regulatory or clinical decision report.</div>}
   {mode!=='demo'&&!study&&error&&<p role="alert" className="rounded-xl bg-rose-50 border p-4 text-rose-800">{error}</p>}
   {!data&&loading&&<p className={panel} role="status">Loading study aggregates…</p>}
@@ -58,6 +59,7 @@ export default function SponsorInsights({mode,study}:{mode:Mode;study?:Row}){
     <section className={panel}><h3 className="font-bold mb-3">Recorded safety events</h3><Table rows={safetyRows(data)} columns={['Measure','Count']}/></section>
    </>}
   </>}
+  {mode==='analysis'&&<><Analysis40 key={study?.study?.id||'pmp'} study={study}/><details className={panel}><summary className="font-bold cursor-pointer">Additional synthetic methods · ROC, survival and planning</summary><div className="mt-4"><Research37/></div></details></>}
   {data&&view==='quality'&&<>
    <RiskMonitoring data={data}/>
    <div className="grid sm:grid-cols-2 xl:grid-cols-4 gap-3"><Metric label="Outstanding queries" value={sum(data.siteRows,'queries')} note="Not closed or cancelled"/><Metric label="Overdue queries" value={sum(data.siteRows,'overdue_queries')} note="Outstanding past recorded due date"/><Metric label="SDV completion" value={pct(sum(data.siteRows,'sdv'),sum(data.siteRows,data.platform?'submitted':'completed'))} note={data.platform?'Source verified / submitted entries':'Verified / completed visits'}/><Metric label={data.platform?'Final verification pending':'Pending PI signatures'} value={data.platform?Math.max(0,sum(data.siteRows,'submitted')-sum(data.siteRows,'verified')):sum(data.siteRows,'pending_pi')} note={data.platform?'Submitted entries not fully verified':'Completed visits not signed'}/></div>
@@ -69,4 +71,3 @@ export default function SponsorInsights({mode,study}:{mode:Mode;study?:Row}){
   {data&&<p className="text-xs text-slate-500 flex gap-2 items-center"><CheckCircle2 size={15}/> {data.demo?'Synthetic scenario — no study API requests.':'Aggregate snapshot · '+(data.platform?'study overview loaded in this workspace':new Date(data.asOf).toLocaleString('en-IN'))}</p>}
  </div>;
 }
-
