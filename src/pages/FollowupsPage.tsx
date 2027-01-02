@@ -26,6 +26,7 @@ export const FollowupsPage: React.FC<{ initialFilter?: NavFilter; canEdit?: bool
   const [err, setErr] = useState('');
   const [loading,setLoading]=useState(true);
   const [search,setSearch]=useState('');
+  const [focused,focusVisit]=useState(initialFilter?.visitId);
 
   const load = () => {
     setLoading(true);setErr('');apiFetch<Array<Record<string, any>>>('/api/followups?visitGroup='+(baselineOnly?'baseline':initialFilter?.allVisits?'all':'followup')).then(setVisits).catch((e) => setErr(e.message)).finally(()=>setLoading(false));
@@ -37,6 +38,7 @@ export const FollowupsPage: React.FC<{ initialFilter?: NavFilter; canEdit?: bool
   const in30 = new Date(Date.now() + 30 * 86400000).toISOString().split('T')[0];
 
   const filtered = visits.filter((v) => {
+    if(focused&&String(v.id)!==String(focused))return false;
     if(search.trim()&&![v.participant_id,v.screening_id,v.site_code].some(x=>String(x||'').toLowerCase().includes(search.trim().toLowerCase())))return false;
     const done = v.visit_status === 'Completed' || v.visit_status === 'Missed';
     if (tab === 'today') return v.target_date === today && !done;
@@ -88,6 +90,7 @@ export const FollowupsPage: React.FC<{ initialFilter?: NavFilter; canEdit?: bool
         </div>
       </div>
 
+      {focused&&<button className="text-blue-700 text-sm" onClick={()=>focusVisit(undefined)}>Showing selected visit · View all visits</button>}
       {err && <div className="p-3 bg-rose-50 text-rose-700 rounded-lg text-xs">{err}</div>}
 
       <div className="flex gap-1.5 overflow-x-auto pb-1">

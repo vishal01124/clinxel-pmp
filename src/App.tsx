@@ -64,7 +64,7 @@ export function App({onSignOut,onChangePassword,initialSession}: {onSignOut?: ()
   return (
     <Layout
       activeSection={section}
-      onNavigate={(s) => handleNavigate(s)}
+      onNavigate={handleNavigate}
       users={users}
       currentUser={currentUser}
       onSwitchUser={handleSwitchUser}
@@ -79,8 +79,8 @@ export function App({onSignOut,onChangePassword,initialSession}: {onSignOut?: ()
         {section==='access'&&isHostedStaging&&role==='Sponsor'&&<SponsorCroDirectory/>}
         {section === 'sites' && <SitesPage initialFilter={filter} canManage={canManage} />}
         {section === 'patients' && <PatientsPage key={filter?.participantId||filter?.tab||"registry"} initialFilter={filter} canEdit={canEdit} canEnterEdc={canEnterEdc} canReview={isHostedStaging&&role==='Principal Investigator'} />}
-        {section === 'baseline' && <FollowupsPage key='baseline' baselineOnly canEdit={canEnterEdc} canContact={false}/>}{section === 'followups' && <FollowupsPage key='followups' initialFilter={filter} canEdit={canEnterEdc} canContact={canEdit} />}
-        {section === 'queries' && <QueriesPage initialFilter={filter} canRespond={canEnterEdc} canManage={canQuery} />}
+        {section === 'baseline' && <FollowupsPage key='baseline' baselineOnly canEdit={canEnterEdc} canContact={false}/>}{section === 'followups' && <FollowupsPage key={filter?.visitId||filter?.tab||'followups'} initialFilter={filter} canEdit={canEnterEdc} canContact={canEdit} />}
+        {section === 'queries' && <QueriesPage key={filter?.search||filter?.status||"queries"} initialFilter={filter} canRespond={canEnterEdc} canManage={canQuery} />}
         {section === 'safety' && <SafetyPage initialFilter={filter} canEdit={canEdit} />}
         {section === 'devices' && <DevicesPage />}
         {section === 'monitoring' && <MonitoringPage initialStatus={filter?.status} canVerify={!isHostedStaging||role==='Clinical Research Associate'} canSign={!isHostedStaging} />}

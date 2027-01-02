@@ -27,6 +27,11 @@ export const QueriesPage: React.FC<{ initialFilter?: NavFilter;canRespond?:boole
     apiFetch<Array<Record<string, any>>>('/api/queries').then(setQueries).catch((e) => setErr(e.message));
   };
   useEffect(load, []);
+  const opened=React.useRef(false);
+  useEffect(()=>{
+    const match=queries.find(q=>String(q.id)===initialFilter?.search);
+    if(match&&!opened.current){opened.current=true;openThread(match);}
+  },[queries,initialFilter?.search]);
 
   const openThread = (q: Record<string, any>) => {
     setSelectedQuery(q);

@@ -1,3 +1,4 @@
+import {CommandCenter} from './CommandCenter';
 import {ThemeSwitch} from './WorkspaceTheme';
 import React from 'react';
 import {
@@ -22,11 +23,11 @@ import {
   X,
 } from 'lucide-react';
 import { ROLE_NAV, ROLE_LABEL } from '../lib/workspace';
-import { NavSection, UserAccount } from '../types';
+import { NavSection, NavFilter, UserAccount } from '../types';
 
 interface LayoutProps {
   activeSection: NavSection;
-  onNavigate: (section: NavSection) => void;
+  onNavigate: (section: NavSection,filter?:NavFilter) => void;
   users: UserAccount[];
   currentUser: UserAccount | null;
   onSwitchUser: (userId: string) => void;
@@ -44,7 +45,7 @@ const NAV_GROUPS: Array<{
   {
     label: 'Command Center',
     items: [
-      { id: 'dashboard', title: 'Live Dashboard', icon: LayoutDashboard },
+      { id: 'dashboard', title: 'Command Center', icon: LayoutDashboard },
       { id: 'management', title: 'Study Operations', icon: FileSpreadsheet },
       { id: 'access', title: 'Team & Access', icon: ShieldCheck },
       { id: 'crfStudio', title: 'CRF Studio', icon: FileSpreadsheet },
@@ -123,6 +124,7 @@ export const Layout: React.FC<LayoutProps> = ({
 
         {hostedStaging&&currentUser&&<div className="px-5 py-3 border-b border-navy-800 text-xs"><div className="font-bold text-white">{ROLE_LABEL[currentUser.role]||currentUser.role}</div><div className="text-slate-300 mt-1">{currentUser.full_name}</div>{currentUser.assignedSiteDetails?.map(s=><div key={s.id} className="text-teal-300 mt-2">{s.site_code} · {s.hospital_name}<br/>PI: {s.pi_name}</div>)}</div>}
         <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-5">
+          {hostedStaging&&<div id="vz-shortcuts"/>}
           {NAV_GROUPS.map(group=>({...group,items:group.items.filter(i=>hostedStaging?(ROLE_NAV[currentUser?.role||'']||[]).includes(i.id):!['access','management'].includes(i.id))})).filter(group=>group.items.length).map((group) => (
             <div key={group.label}>
               <div className="px-2.5 mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
@@ -172,10 +174,10 @@ export const Layout: React.FC<LayoutProps> = ({
         <header className="no-print h-14 bg-white border-b border-slate-200 px-3 md:px-6 flex items-center justify-between sticky top-0 z-20">
           <div className="flex items-center gap-2 min-w-0">
             <button type="button" aria-label="Open navigation" className="md:hidden p-2 rounded-lg hover:bg-slate-100" onClick={()=>setMobileNav(true)}><Menu size={20}/></button>
-            {hostedStaging && currentItem && <span className="vz-module"><currentItem.icon className="w-5 h-5"/>{currentItem.title}</span>}
-            <span className="hidden sm:inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-teal-50 text-teal-700 border border-teal-200">
+            {hostedStaging&&<div id="vz-tools"/>}{!hostedStaging && currentItem && <span className="vz-module"><currentItem.icon className="w-5 h-5"/>{currentItem.title}</span>}
+            {!hostedStaging&&<span className="hidden sm:inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-teal-50 text-teal-700 border border-teal-200">
               PMCF / PASS Registry · TEST ONLY
-            </span>
+            </span>}
             <p className="text-xs text-slate-500 truncate hidden md:block" title="Biodegradable Polymer Sirolimus Eluting Coronary Stent System • 60-Month Follow-up • Target: 1,500">
               Biodegradable Polymer Sirolimus Eluting Coronary Stent System • 60-Month Follow-up • Target: 1,500
             </p>
@@ -213,7 +215,10 @@ export const Layout: React.FC<LayoutProps> = ({
           </div>
         </header>
 
-        <main className="flex-1 p-3 sm:p-6 overflow-y-auto">{hostedStaging && <div className="mb-4 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900 font-semibold">TEST DATA ONLY — no real patient information or clinical electronic signatures.</div>}{children}</main>
+        <main className="flex-1 p-3 sm:p-6 overflow-y-auto">{hostedStaging && <div className="mb-4 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900 font-semibold">TEST DATA ONLY — no real patient information or clinical electronic signatures.</div>}
+        {hostedStaging&&currentUser&&<CommandCenter key={currentUser.id+currentUser.role} scope={'pmp:'+currentUser.id+':'+currentUser.role} role={currentUser.role} home={activeSection==='dashboard'} revision={activeSection==='dashboard'} navigate={onNavigate}
+          modules={NAV_GROUPS.flatMap(g=>g.items).filter(m=>ROLE_NAV[currentUser.role]?.includes(m.id)).map(m=>({id:m.id,title:m.title,open:()=>onNavigate(m.id)}))}/>}
+        {children}</main>
       </div>
     </div>
   );
