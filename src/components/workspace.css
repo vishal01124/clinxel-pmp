@@ -11,7 +11,7 @@
 .vz-shell > aside :is(.text-white,.text-slate-200,.text-teal-300,.text-slate-300){color:var(--ink)}
 .vz-shell > aside :is(.text-slate-400,.text-emerald-400,.text-slate-500){color:var(--muted)}
 .vz-shell > aside :is(.bg-navy-800\/80,.rounded-lg.border){background:var(--base);border-color:var(--line)}
-.vz-shell > aside .vz-letter {font-size:32px;letter-spacing:-2px;font-weight:900;line-height:1;color:transparent;background:linear-gradient(115deg,#0544ce 40%,#53d9ff 50%,#0869ff 65%);background-clip:text}
+.vz-static-brand .vz-wordmark {filter:invert(1) hue-rotate(180deg);mix-blend-mode:screen}
 .vz-shell > aside nav button {transition:none; padding-block:10px;font-size:13px}
 .vz-shell > aside nav button:hover{background:var(--base);color:var(--accent)}
 .vz-shell > aside nav button[aria-current]{background:#074edc;color:white}

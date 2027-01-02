@@ -34,3 +34,18 @@
     display: block !important;
   }
 }
+
+/* Reuse the approved horizontal mark across the sign-in and study headers. */
+.vz-wordmark {
+  display:inline-block;
+  width:182px;
+  max-width:100%;
+  aspect-ratio:2110/372;
+  vertical-align:middle;
+  background:url('./vilokzent.webp') center / contain no-repeat;
+  mix-blend-mode:multiply;
+}
+[data-theme="dark"] .vz-wordmark, .vz-wordmark.vz-reversed {
+  filter:invert(1) hue-rotate(180deg);
+  mix-blend-mode:screen;
+}

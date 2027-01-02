@@ -105,17 +105,8 @@ export const Layout: React.FC<LayoutProps> = ({
       <aside className={`no-print w-64 bg-navy-900 text-slate-100 flex-col shrink-0 border-r border-navy-800 shadow-lg ${mobileNav?'fixed inset-y-0 left-0 z-40 flex':'hidden md:flex'}`}>
         <div className="px-5 py-4 border-b border-navy-800">
           <button type="button" aria-label="Close navigation" className="md:hidden float-right text-slate-300" onClick={()=>setMobileNav(false)}><X size={20}/></button>
-          <div className="flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-lg bg-teal-500/20 border border-teal-400/40 flex items-center justify-center text-teal-300 font-bold text-sm">
-              {hostedStaging?<span className="vz-letter">V</span>:'PMP'}
-            </div>
-            <div>
-              <h1 className="text-sm font-bold tracking-tight text-white leading-tight">
-                VILOKZENT
-              </h1>
-              <p className="text-[11px] text-teal-300 font-medium">Clinexel-PMP-001 v2.0</p>
-            </div>
-          </div>
+          <h1 className={hostedStaging?'':'vz-static-brand'}><span className="vz-wordmark"><span className="sr-only">VILOKZENT</span></span></h1>
+          <p className="mt-2 text-[11px] text-teal-300 font-medium">Clinexel-PMP-001 v2.0</p>
           <div className="mt-3 text-[11px] text-slate-400 bg-navy-800/80 rounded-md px-2.5 py-1.5 border border-slate-700/60">
             <div className="flex justify-between">
               <span>CTRI:</span>
@@ -227,5 +218,3 @@ export const Layout: React.FC<LayoutProps> = ({
     </div>
   );
 };
-
-

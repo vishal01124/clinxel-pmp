@@ -1,7 +1,7 @@
 import {WorkspaceTheme} from './components/WorkspaceTheme';
 import './crystal-login.css';
 import { useEffect, useState, useRef, lazy, Suspense } from 'react';
-import { ShieldCheck, LockKeyhole, ArrowLeft, ArrowRight, Hospital, BriefcaseBusiness, Building2, Eye, EyeOff, Activity, AlertTriangle } from 'lucide-react';
+import { ShieldCheck, LockKeyhole, ArrowLeft, ArrowRight, Hospital, BriefcaseBusiness, Building2, Eye, EyeOff, AlertTriangle } from 'lucide-react';
 import type {UserAccount} from './types';
 import {portalForRole, type Portal} from './lib/workspace';
 import {PasswordForm} from './components/PasswordForm';
@@ -121,12 +121,12 @@ export default function EdgeLogin() {
  return <main className="vz-login">
   <header className="vz-brand">
    <div className="vz-mark">
-    <Activity size={46} aria-hidden="true"/>
-    <div><h1>VILOKZENT</h1>Clinical research management</div>
+    <h1><span className="vz-wordmark"><span className="sr-only">VILOKZENT</span></span></h1>Clinical research management
    </div>
    <div className="vz-art" aria-hidden="true">
-    <svg viewBox="0 0 736 810" fill="none">
-     <path d="M238 341H364L374 360L385 341H408L422 303L434 380L447 339L454 346L462 341H544" pathLength="100"/>
+    <svg viewBox="0 0 1254 1254" fill="none">
+     <path id="vz-trace" d="M390 648H450Q461 648 472 635Q489 615 505 635Q516 648 528 648H585L599 666L612 648H650L666 677L698 517L724 729L746 648H770Q784 648 797 629Q817 602 838 630Q850 648 863 648H879" pathLength="100"/>
+     <use href="#vz-trace" />
     </svg>
    </div>
   </header>
@@ -177,4 +177,3 @@ export default function EdgeLogin() {
   </div>
  </main>
 }
-
