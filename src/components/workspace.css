@@ -1,24 +1,24 @@
-.vz-shell {
+.vz-ui {
   --paper:#fff; --ink:#081938; --muted:#51627b; --line:#d8e3f2;
   --accent:#064dd7; --track:#c3d5ee; --base:#f1f7ff; --hero:#edf4fb;
   --people:url('../pages/patients-light.webp');
   background:var(--base);color:var(--ink);
 }
-.vz-shell aside {position:sticky;top:0;height:100vh;width:clamp(214px,17vw,282px);box-shadow:none}
-.vz-shell aside,.vz-shell aside>div,.vz-shell header,.vz-strip,.vz-ready,.vz-toggle {
+.vz-shell > aside {position:sticky;top:0;height:100vh;width:clamp(214px,17vw,282px);box-shadow:none}
+.vz-shell > aside,.vz-shell > aside>div,.vz-shell > div > header,.vz-strip,.vz-ready,.vz-toggle {
   background:var(--paper);color:var(--ink);border-color:var(--line);
 }
-.vz-shell aside :is(.text-white,.text-slate-200,.text-teal-300,.text-slate-300){color:var(--ink)}
-.vz-shell aside :is(.text-slate-400,.text-emerald-400,.text-slate-500){color:var(--muted)}
-.vz-shell aside :is([class*="bg-navy-800"],.rounded-lg.border){background:var(--base);border-color:var(--line)}
-.vz-shell aside .vz-letter {font-size:32px;letter-spacing:-2px;font-weight:900;line-height:1;color:transparent;background:linear-gradient(115deg,#0544ce 40%,#53d9ff 50%,#0869ff 65%);background-clip:text}
-.vz-shell aside nav button {transition-property:background-color; padding-block:10px;font-size:13px}
-.vz-shell aside nav button:hover{background:var(--base);color:var(--accent)}
-.vz-shell aside nav button[aria-current]{background:#074edc;color:white}
-.vz-shell aside nav button[aria-current] svg{color:white}
-.vz-shell header {height:auto;min-height:64px;gap:12px;padding-block:8px}
-.vz-shell header>div:last-child {flex-shrink:0}
-.vz-shell header>div:first-child span {white-space:nowrap}
+.vz-shell > aside :is(.text-white,.text-slate-200,.text-teal-300,.text-slate-300){color:var(--ink)}
+.vz-shell > aside :is(.text-slate-400,.text-emerald-400,.text-slate-500){color:var(--muted)}
+.vz-shell > aside :is(.bg-navy-800\/80,.rounded-lg.border){background:var(--base);border-color:var(--line)}
+.vz-shell > aside .vz-letter {font-size:32px;letter-spacing:-2px;font-weight:900;line-height:1;color:transparent;background:linear-gradient(115deg,#0544ce 40%,#53d9ff 50%,#0869ff 65%);background-clip:text}
+.vz-shell > aside nav button {transition:none; padding-block:10px;font-size:13px}
+.vz-shell > aside nav button:hover{background:var(--base);color:var(--accent)}
+.vz-shell > aside nav button[aria-current]{background:#074edc;color:white}
+.vz-shell > aside nav button[aria-current] svg{color:white}
+.vz-shell > div > header {height:auto;min-height:64px;gap:12px;padding-block:8px}
+.vz-shell > div > header>div:last-child {flex-shrink:0}
+.vz-shell > div > header>div:first-child span {white-space:nowrap}
 .vz-toggle,.vz-registry,.vz-due {display:flex;gap:7px;align-items:center;font-size:13px;font-weight:600}
 .vz-toggle,.vz-registry {padding:9px 13px;border:1px solid var(--line);border-radius:9px}
 .vz-registry {background:#074edc;color:white;border-color:transparent}
@@ -46,7 +46,7 @@
 .vz-ring {display:grid;place-items:center;flex:none;width:clamp(68px,6vw,128px);aspect-ratio:1;border-radius:50%}
 .vz-ring b {display:grid;place-items:center;background:var(--paper);width:80%;height:80%;border-radius:50%;font-size:clamp(15px,1.35vw,26px)}
 .vz-due {color:var(--accent);border-top:1px solid var(--line);padding-top:10px}
-.vz-overview>div>button:hover,.vz-strip button:hover,.vz-toggle:hover {filter:brightness(.94);color:var(--accent)}
+.vz-overview>div>button:not(.vz-recruit):hover,.vz-strip button:hover,.vz-toggle:hover {filter:brightness(.94);color:var(--accent)}
 .vz-overview .vz-registry:hover {color:white}
 .vz-shell button:focus-visible {outline:3px solid var(--accent);outline-offset:2px}
 @keyframes vz-float {50%{transform:translateY(-4px)}}
@@ -57,21 +57,118 @@
  .vz-ready{padding:14px}
  .vz-ready>div button:first-child{flex-direction:column;align-items:start}
  .vz-strip button{font-size:12px}
- .vz-shell header>div:first-child span{white-space:normal}
+ .vz-shell > div > header>div:first-child span{white-space:normal}
 }
 @media screen {
- .vz-shell[data-theme=dark] {
+ .vz-ui[data-theme=dark] {
   color-scheme:dark;--paper:#0c2036;--ink:#f2f7ff;--line:#25425f;--muted:#b0c4de;
   --base:#051424;--accent:#55dbff;--track:#395979;--hero:#001124;
   --people:url('../pages/patients-dark.webp');
  }
- .vz-shell[data-theme=dark] :is(.bg-white,.bg-slate-50,.bg-slate-100,.bg-gray-50,.bg-gray-100,select,input,textarea,th){background-color:var(--paper);color:var(--ink);border-color:var(--line)}
- .vz-shell[data-theme=dark] :is(.text-navy-900,.text-slate-900,.text-slate-800,.text-slate-700,.text-gray-900,.text-gray-800){color:var(--ink)}
- .vz-shell[data-theme=dark] :is(.text-slate-400,.text-slate-500,.text-slate-600,.text-gray-500,.text-gray-600){color:var(--muted)}
- .vz-shell[data-theme=dark] :is(.border,.border-t,.border-b,.border-l,.border-r){border-color:var(--line)}
- .vz-shell[data-theme=dark] :is(.text-teal-700,.text-teal-800,.text-blue-700,.text-blue-600):not([class*="bg-"]){color:var(--accent)}
- .vz-shell[data-theme=dark] :is(.text-amber-700,.text-amber-800):not([class*="bg-"]){color:#ffd18a}
- .vz-shell[data-theme=dark] :is(.text-rose-700,.text-red-600):not([class*="bg-"]){color:#ffa5b5}
- .vz-shell[data-theme=dark] main :is(.hover\:bg-slate-50,.hover\:bg-teal-50\/40):hover{background:var(--base)}
- .vz-shell[data-theme=dark] header button:hover {background:var(--base)}
+}
+
+/* Shared by both authenticated workspaces and their dialogs. Keep printed reports unchanged. */
+@media screen {
+ .vz-ui {
+  --soft:#f6f9ff; --selected:#e5efff; --field:#fff; --edge:#b6c8e3;
+  --primary:#084ed1; --hover:#063eb0; --focus:#417cf5;
+  --shade:0 4px 14px #103d8210; --chart:#085ce1;
+  --warning:#894205; --warn-bg:#fff5dc; --warn-line:#ebc779;
+  --error:#b12145; --error-bg:#fff0f3; --error-line:#fec3ce;
+  --ok:#006750; --ok-bg:#dbf8f0; --ok-line:#95e6d0;
+  --violet:#5630af; --violet-bg:#f3eeff;
+  accent-color:var(--primary);
+ }
+ .vz-ui[data-theme=dark] {
+  --soft:#122b47; --selected:#153a66; --field:#081a30; --edge:#416384;
+  --primary:#175edb; --hover:#1964e8; --focus:#66cfff; --chart:#42cfff;
+  --shade:0 6px 20px #020c1e36;
+  --warning:#ffdb90; --warn-bg:#362a18; --warn-line:#886631;
+  --error:#ffafbd; --error-bg:#401d32; --error-line:#953c56;
+  --ok:#7cf6da; --ok-bg:#083d3b; --ok-line:#23756c;
+  --violet:#c9b9ff; --violet-bg:#28284e;
+ }
+ .vz-module {display:flex;align-items:center;gap:9px;font-size:15px;font-weight:700;letter-spacing:-.025em}
+ .vz-module svg {color:var(--accent)}
+ .vz-ui .vz-shell > div > header {border-bottom:1px solid var(--line);box-shadow:0 2px 9px #063e9510}
+ .vz-ui .vz-shell > div > header > div:first-child {overflow:hidden}
+ .vz-ui .vz-shell > div > header .vz-module {flex-shrink:0}
+ .vz-ui .vz-shell > div > header .vz-module + span {display:none}
+ .vz-ui .vz-platform>header {background:var(--paper);color:var(--ink);border-bottom:1px solid var(--line)}
+ .vz-ui .vz-platform>header :is(.text-slate-300,.text-slate-400) {color:var(--muted)}
+ .vz-ui .vz-platform>header [class*="bg-teal-500"] {background:var(--selected);color:var(--accent)}
+ .vz-ui :is(.bg-white,dialog) {background-color:var(--paper)}
+ .vz-ui :is(.bg-slate-50,.bg-slate-100,.disabled\:bg-slate-100:disabled) {background-color:var(--soft)}
+ .vz-ui .bg-slate-200 {background-color:var(--track)}
+ .vz-ui :is(.text-slate-900,.text-slate-800,.text-slate-700,.text-navy-900,dialog) {color:var(--ink)}
+ .vz-ui :is(.text-slate-600,.text-slate-500,.text-slate-400) {color:var(--muted)}
+ .vz-ui :is(.border,.border-b,.border-t,.border-r,.border-l,.border-slate-200,.border-slate-100,hr),
+ .vz-ui .divide-slate-100 > :not([hidden]) ~ :not([hidden]) {border-color:var(--line)}
+ .vz-ui .border-slate-300 {border-color:var(--edge)}
+ .vz-ui :is(.bg-teal-50,.bg-teal-100,.bg-blue-50,.bg-sky-50,.bg-indigo-50,.bg-teal-50\/40) {background-color:var(--selected)}
+ .vz-ui :is(.text-teal-600,.text-teal-700,.text-teal-800,.text-teal-900,.text-blue-700,.text-sky-800,.text-indigo-700) {color:var(--accent)}
+ .vz-ui :is(.border-teal-100,.border-teal-200,.border-teal-300) {border-color:var(--edge)}
+ .vz-ui :is(.border-teal-500,.border-teal-600,.border-teal-700) {border-color:var(--accent)}
+ .vz-ui .border-l-teal-500 {border-left-color:var(--accent)}
+ .vz-ui :is(.bg-teal-600,.bg-teal-700,.bg-teal-800) {background-color:var(--primary)}
+ .vz-ui :is(.bg-amber-50,.bg-amber-100,.bg-amber-50\/30,.bg-amber-50\/50) {background-color:var(--warn-bg);color:var(--warning)}
+ .vz-ui :is(.text-amber-600,.text-amber-700,.text-amber-800,.text-amber-900) {color:var(--warning)}
+ .vz-ui :is(.border-amber-100,.border-amber-200,.border-amber-300) {border-color:var(--warn-line)}
+ .vz-ui :is(.bg-rose-50,.bg-red-100) {background-color:var(--error-bg);color:var(--error)}
+ .vz-ui :is(.text-rose-600,.text-rose-700,.text-rose-800,.text-red-700,.text-red-800) {color:var(--error)}
+ .vz-ui :is(.border-rose-100,.border-rose-200) {border-color:var(--error-line)}
+ .vz-ui :is(.bg-emerald-50,.bg-emerald-100) {background-color:var(--ok-bg);color:var(--ok)}
+ .vz-ui :is(.text-emerald-600,.text-emerald-700,.text-emerald-800,.text-emerald-900) {color:var(--ok)}
+ .vz-ui .border-emerald-200 {border-color:var(--ok-line)}
+ .vz-ui .bg-violet-50 {background-color:var(--violet-bg)}
+ .vz-ui :is(.text-violet-800,.text-violet-900){color:var(--violet)}
+ .vz-ui main :is(.rounded-xl,.rounded-2xl,.rounded-3xl).bg-white.border {border-radius:16px;box-shadow:var(--shade)}
+ .vz-ui main h2.text-lg {font-size:clamp(20px,1.6vw,28px);letter-spacing:-.035em;line-height:1.26}
+ .vz-ui main h2.text-lg::before {content:'';display:inline-block;width:5px;height:.88em;border-radius:4px;margin-right:.48em;vertical-align:-.04em;background:linear-gradient(#50c9ff,#165aff)}
+ .vz-ui main h3 {letter-spacing:-.015em}
+ .vz-ui main div.bg-navy-900.text-white {background:linear-gradient(110deg,#082452,#0946a2);color:white}
+ .vz-ui main div.bg-navy-900 .text-teal-300 {color:#a7eaff}
+ .vz-ui main div.bg-navy-900 .text-slate-400 {color:#d3e5ff}
+ .vz-ui :is(button,a)[class*="rounded"]:not(.rounded-full) {border-radius:9px}
+ .vz-ui :is(button,a):is(.bg-teal-600,.bg-teal-700,.bg-teal-800,.bg-navy-900),
+ .vz-ui .vz-platform nav button[aria-current] {
+  color:white;background:var(--primary);border-color:transparent;box-shadow:0 2px 5px #0c4ddd24;font-weight:600;
+ }
+ .vz-ui button:not(:disabled):is(.bg-teal-600,.bg-teal-700,.bg-teal-800,.bg-navy-900):hover {background:var(--hover)}
+ .vz-ui :is(.hover\:bg-slate-100,.hover\:bg-slate-50,.hover\:bg-slate-50\/70,.hover\:bg-slate-50\/80,.hover\:bg-slate-200,.hover\:bg-teal-50,.hover\:bg-teal-50\/40,.vz-toggle):hover {
+  background-color:var(--selected);color:var(--accent);
+ }
+ .vz-ui :is(.hover\:border-teal-300,.hover\:border-teal-400,.hover\:border-teal-500,.hover\:border-slate-300):hover {border-color:var(--focus)}
+ .vz-ui .hover\:text-teal-800:hover {color:var(--accent)}
+ .vz-ui .hover\:bg-rose-50:hover {background-color:var(--error-bg)}
+ .vz-ui :is(input:not([type=checkbox],[type=radio],[type=file],[type=color],[type=range],[type=hidden]),select,textarea) {
+  background-color:var(--field); color:var(--ink); border-color:var(--edge);
+  border-radius:9px;caret-color:var(--accent);
+ }
+ .vz-ui .border-amber-500 {border-color:#eb9a16}
+ .vz-ui :is(input,select,textarea).bg-amber-50 {background-color:var(--warn-bg);border-color:#eb9a16;color:var(--warning)}
+ .vz-ui :is(input,select,textarea).bg-rose-50 {background-color:var(--error-bg);border-color:var(--error-line);color:var(--error)}
+ .vz-ui .border-l-amber-500 {border-left-color:#eb9a16}
+ .vz-ui .border-l-rose-500 {border-left-color:#f43f5e}
+ .vz-ui .ring-teal-600 {--tw-ring-color:var(--focus)}
+ .vz-ui .border-l-slate-400 {border-left-color:var(--edge)}
+ .vz-ui :is(input,textarea)::placeholder {color:var(--muted);opacity:.92}
+ .vz-ui :is(input,select,textarea,button,a,summary):focus-visible {outline:2px solid var(--focus);outline-offset:2px;--tw-ring-color:transparent}
+ .vz-ui :is(input,select,textarea):disabled {background-color:var(--soft);color:var(--muted)}
+ .vz-ui :is(input[type=radio],input[type=checkbox]) {accent-color:var(--primary)}
+ .vz-ui :is(input,textarea,select)[aria-invalid=true] {border-color:var(--error)}
+ .vz-ui table {font-variant-numeric:tabular-nums}
+ .vz-ui thead:not(.bg-navy-900) {background:var(--soft);color:var(--muted)}
+ .vz-ui thead:not(.bg-navy-900) th {font-weight:650;letter-spacing:.015em;color:var(--muted);background-color:var(--soft)}
+ .vz-ui tbody tr:not([class*="bg-"]):hover {background-color:var(--selected)}
+ .vz-ui :is(dialog,[role=dialog]) {color:var(--ink)}
+ .vz-ui :is(.fixed,dialog) > .bg-white {box-shadow:0 20px 65px #00113052;border:1px solid var(--line)}
+ .vz-ui .recharts-wrapper [fill="#0d9488"] {fill:var(--chart)}
+ .vz-ui .recharts-wrapper [stroke="#0d9488"] {stroke:var(--chart)}
+ .vz-ui .recharts-wrapper [fill="#ccfbf1"] {fill:var(--selected)}
+ .vz-ui .recharts-wrapper .recharts-cartesian-grid line {stroke:var(--line)}
+ .vz-ui .recharts-wrapper .recharts-text {fill:var(--muted)}
+ .vz-ui .recharts-default-tooltip {background:var(--paper)!important;border:1px solid var(--edge)!important;border-radius:10px}
+ .vz-ui .recharts-default-tooltip .recharts-tooltip-item {color:var(--ink)!important}
+ .vz-ui .recharts-legend-item-text {color:var(--muted)!important}
 }

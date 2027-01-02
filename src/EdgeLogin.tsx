@@ -1,3 +1,4 @@
+import {WorkspaceTheme} from './components/WorkspaceTheme';
 import './crystal-login.css';
 import { useEffect, useState, useRef, lazy, Suspense } from 'react';
 import { ShieldCheck, LockKeyhole, ArrowLeft, ArrowRight, Hospital, BriefcaseBusiness, Building2, Eye, EyeOff, Activity, AlertTriangle } from 'lucide-react';
@@ -112,9 +113,9 @@ export default function EdgeLogin() {
  };
  const passwordSaved=()=>{signOut(true);setError('');setNotice('Password changed. Sign in using your new password.');};
  if(session){
-  if(session.currentUser.passwordChangeRequired)return <main className="min-h-screen bg-slate-100 flex items-center justify-center p-5"><PasswordForm endpoint={mode==='platform'?'/platform/password':undefined} temporary rememberEmail={remember?session.currentUser.email:undefined} onSaved={passwordSaved} onCancel={()=>signOut(true)}/></main>;
-  return <><Suspense fallback={<main className="p-8 text-slate-600" role="status">Opening authorized workspace…</main>}>{mode==='platform'?<Platform session={session} onSignOut={()=>signOut()} onChangePassword={()=>setChange(true)}/>:<App initialSession={session} onSignOut={()=>signOut()} onChangePassword={()=>setChange(true)}/>}</Suspense>
-  {change&&<div role="dialog" aria-modal="true" aria-label="Change password" className="fixed inset-0 z-[100] bg-slate-950/50 p-4 flex items-center justify-center overflow-auto"><PasswordForm endpoint={mode==='platform'?'/platform/password':undefined} rememberEmail={remember?session.currentUser.email:undefined} onSaved={passwordSaved} onCancel={()=>setChange(false)}/></div>}</>;
+  if(session.currentUser.passwordChangeRequired)return <WorkspaceTheme><main className="min-h-screen bg-slate-100 flex items-center justify-center p-5"><PasswordForm endpoint={mode==='platform'?'/platform/password':undefined} temporary rememberEmail={remember?session.currentUser.email:undefined} onSaved={passwordSaved} onCancel={()=>signOut(true)}/></main></WorkspaceTheme>;
+  return <WorkspaceTheme><Suspense fallback={<main className="p-8 text-slate-600" role="status">Opening authorized workspace…</main>}>{mode==='platform'?<Platform session={session} onSignOut={()=>signOut()} onChangePassword={()=>setChange(true)}/>:<App initialSession={session} onSignOut={()=>signOut()} onChangePassword={()=>setChange(true)}/>}</Suspense>
+  {change&&<div role="dialog" aria-modal="true" aria-label="Change password" className="fixed inset-0 z-[100] bg-slate-950/50 p-4 flex items-center justify-center overflow-auto"><PasswordForm endpoint={mode==='platform'?'/platform/password':undefined} rememberEmail={remember?session.currentUser.email:undefined} onSaved={passwordSaved} onCancel={()=>setChange(false)}/></div>}</WorkspaceTheme>;
  }
  const selected=portals.find(x=>x.id===portal);
  return <main className="vz-login">
@@ -176,3 +177,4 @@ export default function EdgeLogin() {
   </div>
  </main>
 }
+

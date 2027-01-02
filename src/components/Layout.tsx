@@ -1,5 +1,4 @@
-import './workspace.css';
-import {Sun,Moon} from 'lucide-react';
+import {ThemeSwitch} from './WorkspaceTheme';
 import React from 'react';
 import {
   LayoutDashboard,
@@ -97,16 +96,10 @@ export const Layout: React.FC<LayoutProps> = ({
   onSignOut,
   onChangePassword,
 }) => {
-  const [dark,setDark]=React.useState(()=>{
-    try {return localStorage.getItem('vilokzent.pmp.theme')==='dark'} catch {return false}
-  });
-  function switchTheme(){
-    setDark(!dark);
-    try {localStorage.setItem('vilokzent.pmp.theme',dark?'light':'dark')} catch { /* Session only */ }
-  }
+  const currentItem = NAV_GROUPS.flatMap(group=>group.items).find(item=>item.id===activeSection);
   const [mobileNav,setMobileNav]=React.useState(false);
   return (
-    <div className={hostedStaging?'vz-shell min-h-screen flex':'min-h-screen flex bg-slate-50 text-slate-900'} data-theme={dark?'dark':'light'}>
+    <div className={hostedStaging?'vz-shell min-h-screen flex':'min-h-screen flex bg-slate-50 text-slate-900'}>
       {/* Sidebar */}
       {mobileNav&&<button type="button" aria-label="Close menu" className="md:hidden fixed inset-0 bg-slate-950/40 z-30" onClick={()=>setMobileNav(false)}/>}
       <aside className={`no-print w-64 bg-navy-900 text-slate-100 flex-col shrink-0 border-r border-navy-800 shadow-lg ${mobileNav?'fixed inset-y-0 left-0 z-40 flex':'hidden md:flex'}`}>
@@ -188,18 +181,17 @@ export const Layout: React.FC<LayoutProps> = ({
         <header className="no-print h-14 bg-white border-b border-slate-200 px-3 md:px-6 flex items-center justify-between sticky top-0 z-20">
           <div className="flex items-center gap-2 min-w-0">
             <button type="button" aria-label="Open navigation" className="md:hidden p-2 rounded-lg hover:bg-slate-100" onClick={()=>setMobileNav(true)}><Menu size={20}/></button>
+            {hostedStaging && currentItem && <span className="vz-module"><currentItem.icon className="w-5 h-5"/>{currentItem.title}</span>}
             <span className="hidden sm:inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-teal-50 text-teal-700 border border-teal-200">
               PMCF / PASS Registry · TEST ONLY
             </span>
-            <p className="text-xs text-slate-500 truncate hidden md:block">
+            <p className="text-xs text-slate-500 truncate hidden md:block" title="Biodegradable Polymer Sirolimus Eluting Coronary Stent System • 60-Month Follow-up • Target: 1,500">
               Biodegradable Polymer Sirolimus Eluting Coronary Stent System • 60-Month Follow-up • Target: 1,500
             </p>
           </div>
 
           <div className="flex items-center gap-3">
-            {hostedStaging&&<button type="button" className="vz-toggle" aria-label="Dark mode" aria-pressed={dark} onClick={switchTheme}>
-              {dark?<Sun size={16}/>:<Moon size={16}/>}{dark?'Light':'Dark'}
-            </button>}
+            {hostedStaging&&<ThemeSwitch/>}
             {currentUser && (
               <div className="hidden sm:flex items-center gap-2 text-xs">
                 <span
@@ -235,4 +227,5 @@ export const Layout: React.FC<LayoutProps> = ({
     </div>
   );
 };
+
 
