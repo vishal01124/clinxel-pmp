@@ -47,10 +47,10 @@ function publicRecord(r:any,role:string,actor:string){
  const p=parse(r.payload_json), history=parse(r.history_json);
  if(p.fileBase64){delete p.fileBase64;p.hasFile=true;}
  // Sponsor receives operational metadata only, not site-source documents or clinical notes.
- if(role===SP&&r.kind==='etmf'){delete p.reference;delete p.description;delete p.sha256;delete p.fileName;}
+ if(role===SP&&r.kind==='etmf'){delete p.reference;delete p.description;delete p.sha256;delete p.fileName;delete p.versionReason;}
  const rule=rules[r.kind],assigned=p.assigneeRole===role;
  return {id:r.id,kind:r.kind,site_id:r.site_id,title:r.title,status:r.status,revision:r.revision,due_date:r.due_date,owner_id:r.owner_id,
- payload:p,history,created_at:r.created_at,updated_at:r.updated_at,
+ payload:p,history,document_family_id:r.document_family_id??null,document_previous_id:r.document_previous_id??null,document_sequence:r.document_sequence??null,document_expiry:r.document_expiry??null,created_at:r.created_at,updated_at:r.updated_at,
  canSubmit:(r.owner_id===actor||(r.kind==='task'&&assigned))&&['Draft','Returned'].includes(r.status),
  canReview:canReviewStage(r.kind,r.status,role)&&r.owner_id!==actor&&history.at(-1)?.actor!==actor};
 }
@@ -79,9 +79,11 @@ const ready=(r:Awaited<ReturnType<typeof readiness>>)=>r.enrolled>0&&Object.entr
 managementRouter.get('/management',route(async(req,res)=>{
  if(!hosted())return res.status(403).json({error:'Hosted test workspace only.'});
  const a=req.authUser!,db=getDb();
- const records=(await db.prepare("SELECT id,kind,site_id,title,owner_id,status,revision,due_date,created_at,updated_at,history_json,    CASE WHEN kind='etmf' THEN ((payload_json::jsonb - 'fileBase64') || jsonb_build_object('hasFile',jsonb_exists(payload_json::jsonb,'fileBase64')))::text ELSE payload_json END AS payload_json    FROM management_records ORDER BY created_at DESC").all()).filter(r=>visibleKind(String(r.kind),a.role));
+ const records=(await db.prepare("SELECT id,kind,site_id,title,owner_id,status,revision,due_date,created_at,updated_at,history_json,document_family_id,document_previous_id,document_sequence,document_expiry::text AS document_expiry,    CASE WHEN kind='etmf' THEN ((payload_json::jsonb - 'fileBase64') || jsonb_build_object('hasFile',jsonb_exists(payload_json::jsonb,'fileBase64')))::text ELSE payload_json END AS payload_json    FROM management_records ORDER BY created_at DESC").all()).filter(r=>visibleKind(String(r.kind),a.role));
  // Restrict draft CRF visibility to central roles; sponsor does not receive uploaded file contents.
  const rows=records.filter(r=>r.kind!=='control').map(r=>publicRecord(r,a.role,a.id));
+ const hasSuccessor=new Set(rows.map(r=>r.document_previous_id).filter(Boolean));
+ for(const r of rows){if(r.document_family_id&&hasSuccessor.has(r.id))r.canSubmit=false;}
  const siteList=await db.prepare('SELECT id,site_code,hospital_name FROM sites ORDER BY site_code').all();
  const study=await db.prepare('SELECT study_id,study_title,protocol_version,protocol_date,study_design,planned_enrolment,followup_duration_months,ctri_number,sponsor,cro FROM study_config LIMIT 1').get();
  res.json({userRole:a.role,records:rows,sites:siteList,study,control:records.find(r=>r.id==='study-control')?.status||'Open',
@@ -98,6 +100,7 @@ managementRouter.post('/management',route(async(req,res)=>{
  if(rule.site&&!site&&['task','milestone','training','regulatory','etmf','budget','invoice'].includes(kind))return res.status(400).json({error:'Select a permitted site for this operational record.'});
  if(site&&!await getDb().prepare('SELECT id FROM sites WHERE id=?').get(site))return res.status(404).json({error:'Site not found.'});
  const out:Record<string,unknown>={description:txt(p.description,2000),reference:txt(p.reference,200)};
+ const id=crypto.randomUUID();let family:string|null=null,previous:string|null=null,sequence:number|null=null,expiry:string|null=null;
  if(kind==='study'){
    if(!txt(p.studyCode,80)||!txt(p.design,100)||!txt(p.sponsor,120)||!txt(p.protocolVersion,40)||!Number.isInteger(Number(p.target))||Number(p.target)<1||Number(p.target)>100000||!Number.isInteger(Number(p.followupMonths))||Number(p.followupMonths)<1||Number(p.followupMonths)>120)return res.status(400).json({error:'Complete study code, design, sponsor, protocol version, target and follow-up months.'});
    const codes=await getDb().prepare("SELECT payload_json FROM management_records WHERE kind='study'").all();
@@ -116,7 +119,23 @@ managementRouter.post('/management',route(async(req,res)=>{
    if(!site||!out.reference||!out.description||!due)return res.status(400).json({error:'Site, evidence reference, scope and expiry/review date required.'});
  }else if(kind==='etmf'){
    if(!out.reference||!txt(p.category,60))return res.status(400).json({error:'Document reference and category required.'});
+   const control=await getDb().prepare("SELECT status FROM management_records WHERE id='study-control'").get();
+   if(control?.status==='Closed')return res.status(423).json({error:'Study is closed.'});
+   if(p.expiryDate!=null&&p.expiryDate!==''&&(typeof p.expiryDate!=='string'||!validDate(p.expiryDate)))return res.status(400).json({error:'Use a valid document expiry date or leave unknown.'});
+   expiry=p.expiryDate||null;family=id;sequence=1;
    Object.assign(out,{category:txt(p.category,60),version:txt(p.version,30)||'1.0'});
+   if(p.previousDocumentId!=null&&p.previousDocumentId!==''){
+     if(!txt(p.previousDocumentId,100)||!txt(p.version,30)||!txt(p.versionReason,500)||!p.fileBase64)return res.status(400).json({error:'A new version requires a predecessor, new version label, reason and synthetic PDF.'});
+     const predecessor=await getDb().prepare("SELECT * FROM management_records WHERE id=? AND kind='etmf' FOR UPDATE").get(p.previousDocumentId);
+     if(!predecessor||!predecessor.document_family_id||predecessor.site_id!==site)return res.status(404).json({error:'Linked document not available at this site.'});
+     const pp=parse(predecessor.payload_json);
+     if(!['Approved','Returned'].includes(String(predecessor.status))||title!==predecessor.title||out.category!==pp.category||out.version===pp.version||await getDb().prepare('SELECT id FROM management_records WHERE document_previous_id=?').get(predecessor.id))return res.status(409).json({error:'Choose the latest reviewed version at this site with the same title/category and a different version label.'});
+     family=String(predecessor.document_family_id);previous=String(predecessor.id);sequence=Number(predecessor.document_sequence)+1;
+     // Do not recycle a version label earlier in the same explicit family.
+     const existing=await getDb().prepare("SELECT payload_json::jsonb->>'version' AS label FROM management_records WHERE document_family_id=?").all(family);
+     if(existing.some(r=>r.label===out.version))return res.status(409).json({error:'This version label already exists in the document family.'});
+     out.versionReason=txt(p.versionReason,500);
+   }
    if(p.fileBase64){
      if(typeof p.fileBase64!=='string'||p.fileBase64.length>280000||!/^[A-Za-z0-9+/]+={0,2}$/.test(p.fileBase64)||!txt(p.fileName,120)?.toLowerCase().endsWith('.pdf'))return res.status(400).json({error:'Attach only a synthetic PDF up to 200 KB.'});
      const file=Buffer.from(p.fileBase64,'base64');if(file.length>200000||file.subarray(0,5).toString()!=='%PDF-')return res.status(400).json({error:'Invalid PDF attachment.'});
@@ -137,9 +156,9 @@ managementRouter.post('/management',route(async(req,res)=>{
  }else if(kind==='optional'){
    if(!['ePRO','Imaging','IWRS','Drug accountability'].includes(p.module)||!out.description)return res.status(400).json({error:'Select optional module and justify applicability.'});out.module=p.module;
  }
- const id=crypto.randomUUID(),now=new Date().toISOString();
+ const now=new Date().toISOString();
  const history=[{action:'Created',actor:a.id,role:a.role,at:now,reason:'Draft created'}];
- await getDb().prepare('INSERT INTO management_records(id,kind,site_id,title,owner_id,status,payload_json,history_json,due_date,created_at,updated_at,cro_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)').run(id,kind,site,title,a.id,'Draft',JSON.stringify(out),JSON.stringify(history),due,now,now,a.cro_id||null);
+ await getDb().prepare('INSERT INTO management_records(id,kind,site_id,title,owner_id,status,payload_json,history_json,due_date,created_at,updated_at,cro_id,document_family_id,document_previous_id,document_sequence,document_expiry) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)').run(id,kind,site,title,a.id,'Draft',JSON.stringify(out),JSON.stringify(history),due,now,now,a.cro_id||null,family,previous,sequence,expiry);
  res.status(201).json({id});
 }));
 managementRouter.post('/management/:id/transition',route(async(req,res)=>{
@@ -148,6 +167,11 @@ managementRouter.post('/management/:id/transition',route(async(req,res)=>{
  const kind=String(r.kind),rule=rules[kind],p=parse(r.payload_json),history=parse(r.history_json),actor=a.id;
  if(!rule||!visibleKind(kind,a.role)||!siteScope(req,r.site_id,kind))return res.status(403).json({error:'Not authorized.'});
  if(b.revision!==r.revision)return res.status(409).json({error:'Record changed. Refresh and review latest revision.'});
+ if(kind==='etmf'&&r.document_family_id){
+   const control=await db.prepare("SELECT status FROM management_records WHERE id='study-control'").get();
+   if(control?.status==='Closed')return res.status(423).json({error:'Study is closed.'});
+   if(await db.prepare('SELECT id FROM management_records WHERE document_previous_id=?').get(r.id))return res.status(409).json({error:'Earlier document version retained; review the latest version.'});
+ }
  const action=txt(b.action,20),reason=txt(b.reason,1000);
  if(!reason)return res.status(400).json({error:'Enter an action reason / evidence.'});
  let next:string;
