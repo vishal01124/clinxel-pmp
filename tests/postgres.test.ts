@@ -196,6 +196,11 @@ test('isolated PostgreSQL schema, API reads, linked write workflows and rollback
       await pg.exec(buildEnterpriseSql({test:true}));
       await pg.exec(buildPlatformSql({test:true}));
       await pg.exec(buildDemoSql({test:true}));
+      // Synthetic documents use explicit date values, with a restricted record and another site's record.
+      const documentFixture=db.prepare("INSERT INTO documents (id,scope,site_id,category,title,version,file_name,expiry_date,verification_status,restricted_access,uploaded_by,uploaded_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)");
+      for(const [id,siteId,expiry,restricted] of [['TEST-DOC-A',site.id,'2027-01-01',0],['TEST-DOC-B',site2.id,'2027-02-01',0],['TEST-DOC-R',site.id,null,1],['TEST-DOC-G',null,null,0]]){
+        await documentFixture.run(id,siteId?'Site':'Study',siteId,'Synthetic evidence','Synthetic document '+id,'1.0','test.pdf',expiry,'Verified',restricted,'Synthetic tester','2027-01-02');
+      }
       scoped=true;
       edgeServer = createEdgeApp().listen(0,'127.0.0.1'); await once(edgeServer,'listening');
       const edgeBase = 'http://127.0.0.1:' + (edgeServer.address() as {port:number}).port + '/clinxel-api';
@@ -212,6 +217,18 @@ test('isolated PostgreSQL schema, API reads, linked write workflows and rollback
         const resolved=token==='created'?createdLogin:token;const r=await fetch(edgeBase+'/api'+path,{method:body?'POST':'GET',headers:{Authorization:'Bearer '+(resolved.startsWith('jwt:')?resolved.slice(4):resolved+'-token'),'Content-Type':'application/json','x-user-id':operator},...(body?{body:JSON.stringify(body)}:{})});const b=await r.json();assert.equal(r.status,expected,path+' '+JSON.stringify(b));return b;
       };
 
+
+      // Expiry UI is based only on existing authenticated GET results: no cross-site or restricted metadata leak.
+      const fixtureIds=(rows:any[])=>rows.filter(r=>String(r.id).startsWith('TEST-DOC-')).map(r=>r.id).sort();
+      const crcDocs=await edgeApi('/documents','crc');
+      assert.deepEqual(fixtureIds(crcDocs),['TEST-DOC-A','TEST-DOC-R']);
+      assert.equal(crcDocs.find((d:any)=>d.id==='TEST-DOC-A').expiry_date,'2027-01-01');
+      assert.equal(crcDocs.find((d:any)=>d.id==='TEST-DOC-R').expiry_date,null);
+      assert.deepEqual(fixtureIds(await edgeApi('/documents','cra')),['TEST-DOC-A']);
+      assert.deepEqual(fixtureIds(await edgeApi('/documents','pi')),['TEST-DOC-B']);
+      await edgeApi('/documents','finance',undefined,403);
+      await edgeApi('/documents','sponsor',undefined,403);
+      await edgeApi('/documents','crc',{id:'TEST-DOC-A',expiry_date:'2028-01-01'},403);
 
       // New platform: independent sponsor and study scope, published CRF and EDC lifecycle.
       const platform=async(path:string,token:string,body?:any,expected=200)=>{
