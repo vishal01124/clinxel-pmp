@@ -498,7 +498,18 @@ test('isolated PostgreSQL schema, API reads, linked write workflows and rollback
       await platform(p1+'/operations/'+invoice.id,'sponsor',{action:'Approve',revision:2,reason:'Test'});
       await platform(p1+'/operations/'+invoice.id,'finance',{action:'Record payment',revision:3,reason:'Test',payment_reference:'TEST-PAYMENT'},403);
       await platform(p1+'/operations/'+invoice.id,'sponsor',{action:'Record payment',revision:3,reason:'Test',payment_reference:'TEST-PAYMENT'});
-      assert.equal((await platform(p1+'?view=overview','sponsor')).finance.find((x:any)=>x.currency==='INR').paid,50);
+      const settledFinance=(await platform(p1+'?view=overview','sponsor')).finance.find((x:any)=>x.currency==='INR');
+      assert.equal(settledFinance.paid,50);assert.equal(settledFinance.unpaid_count,0);
+      assert.equal((await platform(p1+'?view=overview','crc')).finance.length,0);
+      assert.equal((await platform(p1+'?view=overview','finance')).finance.find((x:any)=>x.currency==='INR').paid,50);
+      const pendingInvoice=await platform(p1+'/operations','finance',{kind:'invoice',site_id:siteA.id,title:'Pending synthetic invoice',reference:'TEST-INV-2',details:'Test',amount:75,currency:'INR',due_date:'2020-01-01'});
+      await platform(p1+'/operations/'+pendingInvoice.id,'finance',{action:'Submit',revision:1,reason:'Test'});
+      const pendingFinance=(await platform(p1+'?view=overview','sponsor')).finance.find((x:any)=>x.currency==='INR');
+      assert.equal(pendingFinance.pending_count,1);assert.equal(pendingFinance.pending_amount,75);assert.equal(pendingFinance.overdue_count,0);
+      await platform(p1+'/operations/'+pendingInvoice.id,'sponsor',{action:'Approve',revision:2,reason:'Test'});
+      const overdueFinance=(await platform(p1+'?view=overview','sponsor')).finance.find((x:any)=>x.currency==='INR');
+      assert.equal(overdueFinance.overdue_count,1);assert.equal(overdueFinance.overdue_amount,75);assert.equal(overdueFinance.unpaid_count,1);
+
       await platform(p1+'/operations/'+invoice.id,'sponsor',{action:'Record payment',revision:4,reason:'Test',payment_reference:'DUPLICATE'},409);
 
       const validation=await platform(p1+'/operations','qa',{kind:'validation',site_id:siteA.id,title:'Synthetic test',reference:'TEST',details:'Test only'});

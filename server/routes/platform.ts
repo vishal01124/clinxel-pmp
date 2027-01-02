@@ -252,7 +252,15 @@ platformRouter.get('/studies/:id',endpoint(async(a,req)=>{
  const overdue=await db().prepare(`SELECT site_id,count(*) FILTER(WHERE status<>'Closed' AND due_date<CURRENT_DATE)::int AS overdue,count(*) FILTER(WHERE status<>'Closed')::int AS scheduled FROM ${S}query_deadlines WHERE study_id=? GROUP BY site_id`).all(sid);
  const trend=await db().prepare(`SELECT to_char(date_trunc('month',enrolled_at AT TIME ZONE 'UTC'),'YYYY-MM') AS month,count(*)::int AS enrolled FROM ${S}subjects WHERE study_id=? AND enrolled_at IS NOT NULL AND status IN ('Enrolled','Completed','Withdrawn') GROUP BY 1 ORDER BY 1`).all(sid);
  const breakdown=await db().prepare(`SELECT kind,status,count(*)::int AS count FROM ${S}operations WHERE study_id=? GROUP BY kind,status ORDER BY kind,status`).all(sid);
- const finance=await db().prepare(`SELECT site_id,currency,COALESCE(sum(amount) FILTER(WHERE kind='budget' AND status='Approved'),0)::float8 AS budget,COALESCE(sum(amount) FILTER(WHERE kind='invoice' AND status='Approved'),0)::float8 AS invoiced,COALESCE(sum(amount) FILTER(WHERE kind='invoice' AND paid_at IS NOT NULL),0)::float8 AS paid FROM ${S}operations WHERE study_id=? AND kind IN ('budget','invoice') GROUP BY site_id,currency`).all(sid);
+ const finance=await db().prepare(`SELECT site_id,currency,COALESCE(sum(amount) FILTER(WHERE kind='budget' AND status='Approved'),0)::float8 AS budget,COALESCE(sum(amount) FILTER(WHERE kind='invoice' AND status='Approved'),0)::float8 AS invoiced,COALESCE(sum(amount) FILTER(WHERE kind='invoice' AND status='Approved' AND paid_at IS NOT NULL),0)::float8 AS paid,
+  count(*) FILTER(WHERE kind='budget' AND status='Approved')::int AS budget_count,
+  count(*) FILTER(WHERE kind='invoice' AND status='Submitted')::int AS pending_count,
+  COALESCE(sum(amount) FILTER(WHERE kind='invoice' AND status='Submitted'),0)::float8 AS pending_amount,
+  count(*) FILTER(WHERE kind='budget' AND status='Submitted')::int AS pending_budget_count,
+  count(*) FILTER(WHERE kind='invoice' AND status='Approved' AND paid_at IS NULL)::int AS unpaid_count,
+  count(*) FILTER(WHERE kind='invoice' AND status='Approved' AND paid_at IS NULL AND due_date<(now() AT TIME ZONE 'UTC')::date)::int AS overdue_count,
+  COALESCE(sum(amount) FILTER(WHERE kind='invoice' AND status='Approved' AND paid_at IS NULL AND due_date<(now() AT TIME ZONE 'UTC')::date),0)::float8 AS overdue_amount,
+  count(*) FILTER(WHERE kind='invoice' AND status='Approved' AND paid_at IS NULL AND due_date IS NULL)::int AS undated_count FROM ${S}operations WHERE study_id=? AND kind IN ('budget','invoice') GROUP BY site_id,currency`).all(sid);
  const members=isAdmin?await all('study_users','study_id=?',[sid],'full_name'):grants;
  const availableCros=sponsor?await all('companies',"kind='CRO' AND owner_sponsor_id=?",[st.sponsor_id],'name'):[];
  const croLinks=sponsor?await all('study_cros','study_id=?',[sid]):[];
