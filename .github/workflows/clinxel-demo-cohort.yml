@@ -1,0 +1,35 @@
+name: VILOKZENT isolated synthetic cohort
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'scripts/demo-fixtures.ts'
+      - 'scripts/provision-demo-cohort.ts'
+      - 'scripts/demo-cohort-public.pem'
+      - '.github/workflows/clinxel-demo-cohort.yml'
+permissions:
+  contents: read
+concurrency:
+  group: vilokzent-demo-cohort
+  cancel-in-progress: false
+jobs:
+  provision:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - name: Verified Supabase database certificate
+        run: |
+          curl --fail --show-error --silent --location --proto '=https' --tlsv1.2 https://supabase-downloads.s3-ap-southeast-1.amazonaws.com/prod/ssl/prod-ca-2021.crt -o "$RUNNER_TEMP/clinxel-ca.crt"
+          openssl x509 -in "$RUNNER_TEMP/clinxel-ca.crt" -noout -checkend 0
+      - name: Seed isolated demo studies and test role logins
+        env:
+          CLINXEL_DATABASE_URL: ${{ secrets.CLINXEL_DATABASE_URL }}
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.CLINXEL_SUPABASE_ACCESS_TOKEN }}
+          PMP_DB_CA_FILE: ${{ runner.temp }}/clinxel-ca.crt
+        run: node --import tsx scripts/provision-demo-cohort.ts
