@@ -19,6 +19,7 @@ const modules: Record<NavSection, { title: string; description: string }> = {
   documents: { title: 'eTMF & Documents', description: 'Study document records and tracking.' },
   locks: { title: 'Freeze & DB Lock', description: 'Controlled record freeze and lock workflows.' },
   crfStudio: {title:'CRF Studio',description:'Available to authorized sponsor and study design accounts after sign-in.'},
+  epro36: {title:'Patient portal · ePRO',description:'Synthetic questionnaire simulation for sponsor and administrator review.'},
   intelligent: {title:'AI & OCR',description:'Sponsor-only browser-local staging workbench.'},
   analysis: {title:'Statistical Analysis Engine',description:'Authenticated aggregate descriptive analysis.'},
   quality: {title:'Data Quality Center',description:'Authenticated site-level quality oversight.'},
